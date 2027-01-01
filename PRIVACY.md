@@ -1,6 +1,7 @@
 # Privacy
 
-Short version: this tool runs on your machine, and it sends us nothing.
+Short version: this tool runs on your machine. It sends us nothing unless you choose
+`"provider": "conveythis"`, which translates through your ConveyThis account.
 
 The canonical policy is the **Open-Source and Downloadable Software** section of the
 [ConveyThis Privacy Policy](https://www.conveythis.com/legal/privacy-policy#open-source-and-downloadable-software).
@@ -8,29 +9,33 @@ This file is the code-adjacent summary, and it is meant to be checkable against 
 
 ## What it sends, and where
 
-There is exactly **one** outbound network call in this repository. It lives in
-[`scripts/translate.mjs`](scripts/translate.mjs), and its URL comes from whichever provider
-adapter you selected in `i18n.config.json`:
+Outbound requests are made in three places: [`scripts/translate.mjs`](scripts/translate.mjs),
+the optional quality judge [`scripts/tqa.mjs`](scripts/tqa.mjs), and
+[`scripts/providers/conveythis.mjs`](scripts/providers/conveythis.mjs). The URL comes from
+whichever provider you selected:
 
 | Provider | Endpoint | Key it reads |
 | --- | --- | --- |
 | `anthropic` (default) | `https://api.anthropic.com/v1` | `ANTHROPIC_API_KEY` |
 | `gemini` | `https://generativelanguage.googleapis.com/v1beta/models` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` |
 | `openai` | `https://api.openai.com/v1`, or whatever you set as `apiBaseUrl` | `OPENAI_API_KEY` / `OPENAI_COMPATIBLE_API_KEY` |
+| `conveythis` | `https://api.conveythis.com/website/translate/`, or `apiBaseUrl` | `CONVEYTHIS_API_KEY` |
 
-Only `translate.mjs` makes any request at all. `extract`, `review`, `build-locales`, `verify`
-and `audit-seo` are entirely offline — they read and write files on your disk and nothing else.
+`extract`, `seed-tm`, `review`, `build-locales`, `verify` and `audit-seo` are entirely offline:
+they read and write files on your disk and nothing else.
 
 Verify it yourself:
 
 ```bash
-grep -rn "fetch(" scripts bin        # one hit, in translate.mjs
+grep -rn "fetch" scripts bin         # translate.mjs, tqa.mjs, providers/conveythis.mjs and its tests
 ```
 
 ## What it never sends
 
-- **Nothing goes to ConveyThis.** No analytics, no usage reporting, no error reporting, no
-  licence check. We do not know you installed this, ran it, or what you translated.
+- **No telemetry.** No analytics, no usage reporting, no error reporting, no licence check.
+  With any provider other than `conveythis`, nothing goes to ConveyThis at all. With
+  `conveythis`, the page text, the source page URL and your project key go to the ConveyThis
+  API, which stores the translations in your project and counts the words.
 - **Your API key goes only to the provider it belongs to.** It is read from the environment or a
   gitignored `.env`, used as that provider's auth header, and never written to output.
 - **Your content goes only to the provider you chose.** Translating means sending your page text

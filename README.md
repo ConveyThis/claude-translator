@@ -144,6 +144,7 @@ echo "ANTHROPIC_API_KEY=your-key-here" >> .env    # .gitignore this
 # 4. Run
 npm run build                                        # your normal build
 node scripts/i18n/extract.mjs                        # find translatable units
+node scripts/i18n/seed-tm.mjs --lang fr --from old/fr.json   # reuse existing translations (optional)
 node scripts/i18n/translate.mjs --lang es,fr,de      # translate (uses your key)
 node scripts/i18n/build-locales.mjs --lang all       # write localized pages
 node scripts/i18n/verify.mjs --lang all              # eight gates
@@ -226,6 +227,18 @@ read, and this is AGPL software whose point is that you can change them.
 | `apiKeyEnv` | Read the key from a different environment variable |
 | `pricing` | `{"in": …, "out": …}` USD per million tokens, for the cost estimate |
 | `credit` | Attribution switches — see [Attribution](#attribution) |
+| `sourceLocale` | hreflang code of the built language. Default `"en"` |
+| `trailingSlash` | `"never"` strips the trailing slash from internal links on localised pages. Default `"keep"` |
+| `internalHosts` | Extra host names whose links count as internal, besides `baseUrl`'s |
+| `linkParams` | Language parameters on links to other hosts. See [Links, switchers and structured data](#links-switchers-and-structured-data) |
+| `fitSnippets` | `true`, or `{"title": 60, "description": 155}`: shorten translated titles and descriptions. Default off. See [Titles and descriptions](#titles-and-descriptions) |
+| `jsonldUrls` | `"all"` localises every JSON-LD URL that points at a localised page. Default `"page"` |
+| `noTranslateClasses` | Classes that mark a subtree as not to be translated. Default `["notranslate"]`; `translate="no"` always counts |
+| `conveythis` | Settings of the `conveythis` provider. See [providers.md](skills/translate-site/references/providers.md#conveythis) |
+
+A locale row also takes three optional keys: `apiCode` (the target language code sent to the
+`conveythis` provider, default `pathCode`), `linkLocale` (the value written by `linkParams`)
+and `ogLocale` (an exact `og:locale`, such as `fr_CA`).
 
 `rtlLocales` defaults to `ar, fa, he, ur, ps, sd, ug, yi` and can be overridden.
 
@@ -242,22 +255,75 @@ what you must supply.
 
 ### Rewritten for you, on every page, in every locale
 
-- `<html lang>`, and `dir` flipped to `rtl` where the script requires it — the `lang` and
-  `dir` **attributes must already be present** on `<html>`; the value is replaced, never added
+- `<html lang>`, and `dir` set to `rtl` where the script requires it (added if your template
+  prints no `dir`)
 - The canonical `href` → this locale's page, `https`, no trailing slash
 - The `x-default` and source-language `hreflang` hrefs → pointed at the **original** page,
-  not at self. These two are the ones people get wrong; they are also **the only two
-  `hreflang` links this tool touches**
-- `og:url` / `og:locale` `content` values
+  not at self. These two are the ones people get wrong. The alternates for your own locales
+  that the template printed are kept in step with the URLs this tool writes
+- `og:url` / `og:locale` `content` values. A source page that says `en_US` gets `fr_FR`
 - JSON-LD `@id`, `url` and `inLanguage`, per locale — with `Organization` left alone,
   because a company is one entity in every language, and anything unparseable returned
   byte-for-byte
-- Internal links, locale-prefixed — assets and anchors left alone
-- Your language picker's current-language label and `aria-current`, if it ships the
-  `data-i18n-current-lang` / `data-i18n-lang` markers
+- Internal links, locale-prefixed. Files, media, `.md`, feeds and anchors are left alone,
+  and so are pages listed in `pages.exclude`
+- Language switchers. See below
 
 The only thing ever *inserted* is the ~150-byte attribution described under
 [Attribution](#attribution), and you can turn it off.
+
+### Links, switchers and structured data
+
+**Language switcher links** are recognised by their `hreflang` attribute (or
+`data-i18n-lang`). They already say where they lead, so they are never given this page's
+prefix. The link for the current language, pointing at the current page, gets
+`aria-current="true"`. Print one link per language in your template:
+
+```html
+<a href="/pricing" hreflang="en">English</a> <a href="/fr/pricing" hreflang="fr">Français</a>
+```
+
+The `data-i18n-current-lang` marker still shows the current language's own name.
+
+**Links to your app** can carry the language in a query parameter. With
+
+```json
+"linkParams": [{ "host": "app.example.com", "param": "locale" }]
+```
+
+`https://app.example.com/register?locale=en` becomes `?locale=fr` on the French pages.
+Only the source language's value is replaced. The value written is the locale's `pathCode`,
+or its `hreflang` with `"value": "hreflang"`, or the row's `linkLocale`.
+
+**Structured data.** By default only the page's own `WebPage` and `WebSite` URLs move. With
+`"jsonldUrls": "all"`, breadcrumbs, article and offer URLs and page `@id`s that point at a
+localised page move too. `Organization` and `Person` nodes, and file URLs, never do.
+
+**Minified HTML** (Hugo `--minify` and friends) is fine: attributes are read and written with
+or without quotes.
+
+### Titles and descriptions
+
+Translations run longer than their source, so a title that fitted a search result in English
+often does not in German. With `"fitSnippets": true`, the translated `<title>`, `og:title`
+and `twitter:title` are kept within 60 columns (a full-width CJK character counts two):
+first by dropping a trailing ` | Brand` part, otherwise by cutting at a word with `…`.
+`description`, `og:description` and `twitter:description` are kept within 155, preferring
+whole sentences. Body text and structured data are never shortened. It is the same algorithm
+the ConveyThis edge proxy applies.
+
+### What stays as written
+
+- Anything marked `translate="no"` or with a class in `noTranslateClasses`.
+- A link or option that names a language (it has `hreflang` or `lang`, or a `data-i18n-lang`
+  marker): a language is written in its own language. This is decided by that context, not
+  by the word, so "English" in a table of languages is translated like any other text.
+- Names and acronyms (`PDF`, `API`, your brands, language names, URLs, e-mail addresses):
+  copied unchanged without being sent to anyone, **unless you have a stored translation for
+  one**. `seed-tm.mjs` uses yours.
+
+**Pages that stay `noindex`.** A page that is `noindex` in the source language is translated
+and stays `noindex`. If it prints no `hreflang` at all, the gates do not demand any.
 
 ### Your template must supply these — we audit them, we do not generate them
 
@@ -373,6 +439,10 @@ translation, the build fails. A model that quietly ships `$39` where the source 
 passes every other check — the markup is identical, the placeholders match, the length is
 plausible and the Spanish is fluent.
 
+`"localeFormat": false` rewrites nothing at all, and `"currency": "off"` leaves every amount
+of money exactly as written, digits included. Text reused by `seed-tm.mjs` is never
+reformatted.
+
 Things it deliberately leaves alone, because a "fix" here is a corruption: version numbers
 (`Node 20.5.1`), times (`10:30`), IP addresses, ISO dates, phone numbers, fractions, and
 any ungrouped number. Only unambiguous quantities are touched.
@@ -383,6 +453,37 @@ ignored so a config written today keeps parsing when it lands.
 > One thing that looks like a bug and is not: Spanish does not group four-digit numbers,
 > so `1,234.50` correctly becomes `1234,50` in `es` and `1.234,50` in `de`. That is CLDR,
 > and there is a test pinning it.
+
+## Reusing translations you already have
+
+If your site was translated before (a ConveyThis edge dictionary, an export from another
+tool), load those strings into the memory first and only pay for what is new:
+
+```bash
+node scripts/i18n/seed-tm.mjs --lang fr --from old/fr.json
+node scripts/i18n/seed-tm.mjs --lang fr,de,ja --from "old/{lang}.json" --dry   # report only
+```
+
+The input is a flat `{ "source text": "translation" }` object. Most such exports hold one
+entry per **text node**, while this pipeline translates whole blocks. So a block with one
+text node is matched directly, and a block with inline tags is put together from its stored
+pieces, only when every piece is there. Text is normalised for the lookup alone (spacing,
+non-breaking spaces, entities, straight and curly quotes), and the report says which rule
+matched.
+
+A stored translation wins over the built-in rules: if your file translates "FAQ", that is
+published. Stored text is published exactly as it is, with no number or currency
+reformatting. `"localeFormat": false` switches reformatting off for new text as well.
+
+`i18n/tm/{lang}.seed.json` lists reuse per page, every miss, and every unit that was
+**joined** from several pieces (`"joined": true`). Read those first: nobody ever saw them as
+one sentence, and word order across an inline tag can be wrong.
+
+Expect gates 7 and 8 to report on old translations. Gate 8 **warns** about a different
+number in stored text, because that text is already published, and fails for anything
+translated since. Every difference is listed in `i18n/number-review.json` with its page,
+source and translation. Ordinary style is not counted: "10,000" as "1万", "2 billion" as
+"2 Milliarden", "one" as "1". Correct the entries in `i18n/tm/{lang}.json`.
 
 ## Trusting the output
 
@@ -400,7 +501,7 @@ catch that.
 | 5 | Coverage | share of extracted segments present in the memory |
 | 6 | **Never offered** | visible text the extractor never picked up |
 | 7 | Glossary | a protected brand that got translated, or a pinned term rendered some other way |
-| 8 | Numeric integrity | a number whose **value** changed — `$49` shipped as `$39` |
+| 8 | Numeric integrity | a number whose **value** changed: `$49` shipped as `$39`. Warns, without failing, for text reused by `seed-tm.mjs` |
 
 Gate 6 exists because **coverage is not completeness**. Coverage measures
 translated-of-*extracted*, so it is structurally blind to extraction bugs. A single bug has
@@ -463,6 +564,7 @@ adapter. Three ship with the project, and anything else is one file.
 | `anthropic` *(default)* | `claude-haiku-4-5` | `ANTHROPIC_API_KEY` | 2026-08-25 |
 | `gemini` | `gemini-2.5-flash-lite` | `GEMINI_API_KEY` | 2026-08-25 |
 | `openai` | `gpt-5.6-luna` | `OPENAI_API_KEY` | 2026-08-25 |
+| `conveythis` | your ConveyThis project's settings | `CONVEYTHIS_API_KEY` | not yet, tested against a local stand-in only |
 | `./my-provider.mjs` | — | yours | — |
 
 Omit `provider` and it is inferred from the model id, so configs written before 1.2 keep
@@ -483,6 +585,13 @@ This column is a freshness marker, not a guarantee. Model ids get retired; if a 
 working, that is what this date is for. The contract tests in `scripts/providers/` still run
 on every commit with no network and no key — they catch a malformed request, not a rejected
 one.
+
+**The `conveythis` provider** translates through your ConveyThis project, so its stored
+translations, glossary and provider choice apply. It needs the language enabled on that
+domain, and **every call writes to the live project and counts words**. Run
+`translate.mjs --lang fr --dry` first: it prints the segments, words and requests without
+sending anything. Details:
+[providers.md](skills/translate-site/references/providers.md#conveythis).
 
 **Reasoning models and `temperature`.** The `openai` default is a reasoning model, and those
 reject sampling parameters — GPT-5.x answers a `temperature: 0.2` with

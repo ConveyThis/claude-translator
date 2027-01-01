@@ -9,6 +9,7 @@ import { readFileSync, existsSync, readdirSync } from 'fs';
 import { join, resolve } from 'path';
 
 import { loadGlossary } from './glossary.mjs';
+import { TITLE_MAX_WIDTH, DESCRIPTION_MAX_WIDTH } from './fit.mjs';
 
 const ROOT = process.env.I18N_ROOT ? resolve(process.env.I18N_ROOT) : process.cwd();
 const CONFIG_PATH = process.env.I18N_CONFIG ? resolve(process.env.I18N_CONFIG) : join(ROOT, 'i18n.config.json');
@@ -83,9 +84,12 @@ export const RTL = new Set(raw.rtlLocales ?? ['ar', 'fa', 'he', 'ur', 'ps', 'sd'
  * `exclude` drops pages that must never be localised: 404 handlers, CMS admin
  * shells, anything noindexed. Matched against the first path segment.
  */
+/** First path segments never localised. */
+export const EXCLUDED = new Set(raw.pages?.exclude ?? ['404']);
+
 export function getPages() {
   const cfg = raw.pages ?? { source: 'build' };
-  const exclude = new Set(cfg.exclude ?? ['404']);
+  const exclude = EXCLUDED;
 
   let slugs;
   if (cfg.source === 'build' || !cfg.source) {
@@ -166,7 +170,11 @@ export const GLOSSARY = (() => {
  * parsing when unit conversion lands, and it does nothing today.
  */
 export const LOCALE_FORMAT = (() => {
-  const raw_ = raw.localeFormat ?? {};
+  // false or "off" switches the whole thing off: no text is rewritten.
+  const raw_ =
+    raw.localeFormat === false || raw.localeFormat === 'off'
+      ? { numbers: false, percent: false, currency: 'off' }
+      : (raw.localeFormat ?? {});
   const cfg = {
     numbers: raw_.numbers ?? true,
     percent: raw_.percent ?? true,
@@ -252,3 +260,41 @@ export const CREDIT = {
   console: raw.credit?.console ?? true,
   upsellHints: raw.credit?.upsellHints ?? true,
 };
+
+/** hreflang code of the language the site is built in. */
+export const SOURCE_LOCALE = raw.sourceLocale ?? 'en';
+
+/** "never" strips the trailing slash from internal links on localised pages. */
+export const TRAILING_SLASH = raw.trailingSlash === 'never' ? 'never' : 'keep';
+
+/** Extra hosts (besides baseUrl's) whose links count as internal. */
+export const INTERNAL_HOSTS = (raw.internalHosts ?? []).map((h) => String(h).toLowerCase());
+
+/**
+ * Links to another host that carries the language in a query parameter, e.g.
+ * { "host": "app.example.com", "param": "locale" } turns ?locale=en into ?locale=fr.
+ */
+export const LINK_PARAMS = (raw.linkParams ?? []).filter((r) => r?.host && r?.param);
+
+/** "page": WebPage and WebSite URLs only. "all": every URL that points at a localised page. */
+export const JSONLD_URLS = raw.jsonldUrls === 'all' ? 'all' : 'page';
+
+/**
+ * Classes that mark a subtree as not to be translated, in addition to translate="no".
+ * "notranslate" is the convention most translation tools already honour.
+ */
+export const NO_TRANSLATE_CLASSES = new Set(raw.noTranslateClasses ?? ['notranslate']);
+
+/**
+ * Shorten translated titles and descriptions to search-snippet widths (see fit.mjs).
+ * false (default) | true | { "title": 60, "description": 155 }
+ */
+export const FIT_SNIPPETS = raw.fitSnippets
+  ? {
+      title: Number(raw.fitSnippets.title ?? TITLE_MAX_WIDTH),
+      description: Number(raw.fitSnippets.description ?? DESCRIPTION_MAX_WIDTH),
+    }
+  : null;
+
+/** Settings of the `conveythis` provider. See references/providers.md. */
+export const CONVEYTHIS = raw.conveythis ?? {};

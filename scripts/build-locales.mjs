@@ -19,7 +19,7 @@
  *
  * On top of the text substitution each page gets its locale identity fixed:
  * <html lang>, dir=rtl, canonical, the hreflang set, JSON-LD @id/url/inLanguage,
- * og:locale and internal link prefixes. Those three JSON-LD fields and the
+ * og:locale and internal link prefixes (see locale-identity.mjs). Those three JSON-LD fields and the
  * en/x-default hreflang pair are exactly the sitewide defects the 2026-08-13 audit
  * found on ~13,035 proxy-served URLs; generating the pages ourselves closes them.
  */
@@ -30,8 +30,13 @@ import { fileURLToPath } from 'url';
 
 import {
   BUILD_DIR as DIST, SEG_DIR, TM_DIR, BASE_URL as BASE, LOCALES as LANG_ROWS,
-  BY_PATH, RTL, getPages, ROOT_DIR, I18N_DIR, LOCALE_FORMAT,
+  BY_PATH, RTL, getPages, ROOT_DIR, I18N_DIR, LOCALE_FORMAT, SOURCE_LOCALE, TRAILING_SLASH,
+  INTERNAL_HOSTS, LINK_PARAMS, JSONLD_URLS, EXCLUDED, FIT_SNIPPETS, SOURCE_FILE,
 } from './config.mjs';
+import { fitSnippet } from './fit.mjs';
+import { readSeed, storedHashes } from './provenance.mjs';
+import { identityFor } from './locale-identity.mjs';
+import { scriptSafeJson } from './html.mjs';
 import { formatText, intlLocale } from './format-locale.mjs';
 import { applyPageMarkers, applyVisibleLink, markerBytes } from './credit.mjs';
 
@@ -69,7 +74,15 @@ for (const l of LANGS) {
 
 const escHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const escAttr = (s) => escHtml(s).replace(/"/g, '&quot;');
-const escJson = (s) => JSON.stringify(s).slice(1, -1);
+const escJson = (s) => scriptSafeJson(JSON.stringify(s).slice(1, -1));
+
+/** An attribute value, in whatever quoting the template used for it. */
+function renderAttr(text, quote) {
+  if (quote === "'") return escAttr(text).replace(/'/g, '&#39;');
+  // Unquoted in the source (minified builds): a translation may contain spaces.
+  if (quote === '') return `"${escAttr(text)}"`;
+  return escAttr(text);
+}
 
 /** Rebuild a block's innerHTML from its translated placeholder text + tag table. */
 function renderBlock(text, tags) {
@@ -89,146 +102,28 @@ function renderBlock(text, tags) {
   return out + escHtml(text.slice(last));
 }
 
-/** English page path ("" = home) → localised URL. */
-const localeUrl = (lang, slug) => (slug ? `${BASE}/${lang}/${slug}` : `${BASE}/${lang}`);
-const englishUrl = (slug) => (slug ? `${BASE}/${slug}` : `${BASE}/`);
+// ── Locale identity ──────────────────────────────────────────────────────────
 
-/**
- * Rewrites one attribute on the first tag matching `test`, leaving the rest of the
- * tag byte-identical. Attribute ORDER is not assumed: the Astro build emits
- * `<link href="…" rel="canonical">`, i.e. href first, so order-dependent patterns
- * silently matched nothing.
- */
-function rewriteAttr(html, tagRe, test, attrName, newValue, name, report) {
-  let matched = false;
-  const out = html.replace(tagRe, (tag) => {
-    const attrs = Object.fromEntries([...tag.matchAll(/([\w:-]+)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
-    if (!test(attrs)) return tag;
-    matched = true;
-    const re = new RegExp(`(\\s${attrName}=")[^"]*(")`);
-    return re.test(tag) ? tag.replace(re, `$1${newValue}$2`) : tag;
-  });
-  if (!matched) report.misses.add(name);
-  return out;
-}
+const SITEMAP_SLUGS = getPages();
 
-/**
- * Locale identity fixes applied after text substitution. Each rule reports whether it
- * matched, so a template change cannot silently turn one into a no-op.
- */
+const applyIdentity = identityFor({
+  base: BASE,
+  locales: LANG_ROWS,
+  rtl: RTL,
+  sourceLocale: SOURCE_LOCALE,
+  trailingSlash: TRAILING_SLASH,
+  internalHosts: INTERNAL_HOSTS,
+  linkParams: LINK_PARAMS,
+  jsonldUrls: JSONLD_URLS,
+  excluded: EXCLUDED,
+  pages: new Set(SITEMAP_SLUGS),
+});
+
 function applyLocaleIdentity(html, lang, slug, report) {
-  const url = localeUrl(lang, slug);
-  const enUrl = englishUrl(slug);
-  const row = BY_PATH[lang];
-  let out = html;
-
-  // <html … lang="en" dir="ltr"> → locale. The build already emits dir, so RTL
-  // locales must REPLACE its value rather than add a second attribute.
-  const before = out;
-  out = out.replace(/<html[^>]*>/, (tag) => {
-    let t = tag.replace(/(\slang=")[^"]*(")/, `$1${row.hreflang}$2`);
-    t = t.replace(/(\sdir=")[^"]*(")/, `$1${RTL.has(lang) ? 'rtl' : 'ltr'}$2`);
-    return t;
-  });
-  if (out === before) report.misses.add('html-lang');
-
-  // Canonical → this page, no trailing slash (audit H5: the proxy emitted /es/,
-  // which 301s back to /es and contradicts the sitemap).
-  out = rewriteAttr(out, /<link[^>]*>/g, (a) => a.rel === 'canonical', 'href', url, 'canonical', report);
-
-  // hreflang en + x-default must point at the ENGLISH page, not at self
-  // (audit C2 — one defect repeated across ~13,035 URLs).
-  out = rewriteAttr(
-    out,
-    /<link[^>]*>/g,
-    (a) => a.hreflang === 'x-default',
-    'href',
-    enUrl,
-    'hreflang-x-default',
-    report
-  );
-  out = rewriteAttr(out, /<link[^>]*>/g, (a) => a.hreflang === 'en', 'href', enUrl, 'hreflang-en', report);
-
-  out = rewriteAttr(out, /<meta[^>]*>/g, (a) => a.property === 'og:url', 'content', url, 'og-url', report);
-  out = rewriteAttr(
-    out,
-    /<meta[^>]*>/g,
-    (a) => a.property === 'og:locale',
-    'content',
-    row.hreflang,
-    'og-locale',
-    report
-  );
-
-  // LanguagePicker: the trigger shows the current language and the matching option is
-  // marked current. Both are per-locale, so the component ships English and gets
-  // rewritten here. Soft rules — silent while the picker is not yet mounted, but a
-  // miss is reported once its marker attribute is present.
-  // Global flags matter: Header.astro mounts the picker twice (mobile bar + desktop bar),
-  // so a first-match-only replace would leave the second one reading "English".
-  if (out.includes('data-i18n-current-lang')) {
-    const beforeLabel = out;
-    out = out.replace(/(<span[^>]*\sdata-i18n-current-lang[^>]*>)[^<]*(<\/span>)/g, `$1${row.nativeLabel}$2`);
-    if (out === beforeLabel) report.misses.add('picker-current-label');
-  }
-  if (out.includes('data-i18n-lang=')) {
-    const beforeCurrent = out;
-    out = out.replace(new RegExp(`(<a\\b[^>]*\\sdata-i18n-lang="${row.hreflang}")`, 'g'), '$1 aria-current="true"');
-    if (out === beforeCurrent) report.misses.add('picker-aria-current');
-  }
-
-  // JSON-LD identity (audit C3): @id collided across every locale, url pointed at the
-  // English home page and inLanguage claimed "en" on all translated pages.
-  //
-  // Only WebPage-ish nodes are localised. Organization.url is the company's canonical
-  // URL — the same entity in every language — and on the home page it equals the English
-  // root, so a blanket url rewrite would wrongly relocalise it.
-  // Page-level types get THIS page's URL. WebSite describes the site as a whole, so it
-  // gets the locale root — giving it the page URL would claim the site itself lives at
-  // /es/about. Organization is one entity across all languages: left alone entirely.
-  const PAGE_TYPES = new Set(['WebPage', 'CollectionPage', 'ItemPage', 'AboutPage', 'FAQPage', 'ContactPage']);
-  const localeRoot = `${BASE}/${lang}`;
-  out = out.replace(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g, (full, body) => {
-    let data;
-    try {
-      data = JSON.parse(body);
-    } catch {
-      return full; // leave anything we cannot parse exactly as it was
-    }
-    const walk = (node) => {
-      if (Array.isArray(node)) return node.forEach(walk);
-      if (!node || typeof node !== 'object') return;
-      if (typeof node.inLanguage === 'string') node.inLanguage = row.hreflang;
-      if (typeof node['@id'] === 'string' && node['@id'].endsWith('#webpage')) node['@id'] = `${url}#webpage`;
-      const types = [].concat(node['@type'] ?? []);
-      if (typeof node.url === 'string') {
-        if (types.includes('WebSite')) node.url = localeRoot;
-        else if (types.some((t) => PAGE_TYPES.has(t))) node.url = url;
-      }
-      for (const v of Object.values(node)) if (v && typeof v === 'object') walk(v);
-    };
-    walk(data);
-    return `<script type="application/ld+json">${JSON.stringify(data)}</script>`;
-  });
-
-  // Internal links → locale-prefixed. Only same-origin document links; asset paths
-  // (/_astro/, images, xml, ico) and anchors stay put.
-  out = out.replace(/(<a\b[^>]*?\shref=")\/([^"#?]*)("|[#?])/g, (m, pre, path, tail) => {
-    if (/^(_astro|assets|images|fonts|favicon|robots|sitemap)/.test(path)) return m;
-    if (/\.(xml|txt|ico|png|jpe?g|webp|svg|css|js|json|pdf)$/i.test(path)) return m;
-    // href="/" is the home link: it must become "/es", not "/es/". The trailing-slash
-    // form 301-redirects back (deploy/Caddyfile.docker), which would put a needless
-    // redirect hop on the logo of every localised page — and contradict the
-    // no-trailing-slash canonical this build emits (audit H5).
-    if (path === '') return `${pre}/${lang}${tail}`;
-    return `${pre}/${lang}/${path}${tail}`;
-  });
-
+  let out = applyIdentity(html, lang, slug, report);
   // Attribution last, so it cannot shift any offset the substitution relied on.
-  out = applyPageMarkers(out, row, report);
-  out = applyVisibleLink(out, report);
-
-  return out;
+  out = applyPageMarkers(out, BY_PATH[lang], report);
+  return applyVisibleLink(out, report);
 }
 
 // ── Build ────────────────────────────────────────────────────────────────────
@@ -240,13 +135,11 @@ if (segFiles.length === 0) {
 }
 
 /**
- * The page set is SITEMAP_SLUGS, not "whatever is in dist/". dist/ also holds pages
+ * The page set is SITEMAP_SLUGS (above), not "whatever is in dist/". dist/ also holds pages
  * that must never be localised — the Decap CMS admin shell (no lang attribute, no
  * content) and 404.html. Driving the build off the sitemap is also what makes the
  * URL-parity gate meaningful: 237 slugs × N locales, no more and no less.
  */
-const SITEMAP_SLUGS = getPages();
-
 /** page key (as written by extract.mjs) → segment file */
 const segByPage = new Map();
 for (const f of segFiles) {
@@ -274,6 +167,13 @@ console.log(
 
 let builtPages = 0;
 
+/** Units that are names or acronyms: published as written unless a stored text replaced them. */
+const KEPT = new Set(
+  Object.entries(existsSync(SOURCE_FILE) ? JSON.parse(readFileSync(SOURCE_FILE, 'utf8')) : {})
+    .filter(([, unit]) => unit.keep)
+    .map(([hash]) => hash)
+);
+
 /**
  * Every monetary amount seen, across every locale, written to i18n/locale-format.json.
  *
@@ -290,6 +190,8 @@ for (const lang of LANGS) {
     process.exit(1);
   }
   const tm = JSON.parse(readFileSync(tmFile, 'utf8'));
+  // Reused text is published exactly as it was stored: no number reformatting.
+  const stored = storedHashes(readSeed(TM_DIR, lang));
 
   // A stale locale directory would leave orphan pages behind after a slug is removed.
   rmSync(join(DIST, lang), { recursive: true, force: true });
@@ -305,19 +207,19 @@ for (const lang of LANGS) {
 
     let html = readFileSync(source, 'utf8');
 
-    // Right-to-left: segments are already sorted descending, so earlier offsets stay valid.
-    for (const seg of segments) {
-      const translated = tm[seg.hash];
+    /** The memory's translation with this locale's number forms, or undefined. */
+    const lookup = (hash) => {
+      const translated = tm[hash];
       if (translated === undefined) {
         report.untranslated++;
-        continue;
+        return undefined;
       }
       // Locale conventions are applied HERE, not in the model: rule 4 of the translation
       // prompt tells the model to leave numbers alone precisely so this step can rewrite
       // their presentation deterministically. Values are never changed — see
       // format-locale.mjs for why currency conversion is permanently out of scope.
       let localized = translated;
-      if (LOCALE_FORMAT.enabled) {
+      if (LOCALE_FORMAT.enabled && !stored.has(hash) && !KEPT.has(hash)) {
         const formatted = formatText(translated, INTL_TAG, LOCALE_FORMAT);
         localized = formatted.text;
         formatCount += formatted.changes.length;
@@ -325,15 +227,42 @@ for (const lang of LANGS) {
           moneyFindings.push({ page: slug || '(home)', currency: m.currency, value: m.value, wrote: m.wrote });
         }
       }
+      report.replaced++;
+      return localized;
+    };
+
+    const splice = (text, from, to, replacement) => text.slice(0, from) + replacement + text.slice(to);
+
+    // Right-to-left: segments are already sorted descending, so earlier offsets stay valid.
+    for (const seg of segments) {
+      // Attributes of inline tags inside a block, last one first.
+      const inner = (seg.inner ?? [])
+        .map((a) => ({ ...a, text: lookup(a.hash) }))
+        .filter((a) => a.text !== undefined)
+        .sort((a, b) => b.start - a.start);
+      let localized = lookup(seg.hash);
+      if (localized !== undefined && seg.fit && FIT_SNIPPETS && !KEPT.has(seg.hash)) {
+        localized = fitSnippet(localized, seg.fit, FIT_SNIPPETS);
+      }
+
+      if (localized === undefined) {
+        // The block stays in the source language; its translated attributes still apply.
+        for (const a of inner) html = splice(html, a.start, a.end, renderAttr(a.text, a.quote));
+        continue;
+      }
 
       let replacement;
-      if (seg.kind === 'block') replacement = renderBlock(localized, seg.tags ?? []);
-      else if (seg.kind === 'jsonld') replacement = escJson(localized);
-      else if (seg.kind.startsWith('attr:')) replacement = escAttr(localized);
+      if (seg.kind === 'block') {
+        const tags = (seg.tags ?? []).map((pair) => [...pair]);
+        for (const a of inner) {
+          tags[a.tag][0] = splice(tags[a.tag][0], a.start - a.at, a.end - a.at, renderAttr(a.text, a.quote));
+        }
+        replacement = renderBlock(localized, tags);
+      } else if (seg.kind === 'jsonld') replacement = escJson(localized);
+      else if (seg.kind.startsWith('attr:')) replacement = renderAttr(localized, seg.quote);
       else replacement = escHtml(localized);
 
-      html = html.slice(0, seg.start) + replacement + html.slice(seg.end);
-      report.replaced++;
+      html = splice(html, seg.start, seg.end, replacement);
     }
 
     html = applyLocaleIdentity(html, lang, slug, report);

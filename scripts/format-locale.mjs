@@ -233,7 +233,11 @@ export function formatText(text, locale, options = {}) {
       const pct = /^[\u00a0\u202f ]?%/.exec(rest);
       const codeAfter = /^[\u00a0\u202f ]?([A-Z]{3})\b/.exec(rest);
       const knownCode = codeAfter && symbols.some(([, c]) => c === codeAfter[1]);
-      const parsed = unsafe ? null : parseWritten(raw);
+      // With currency "off", an amount of money is left exactly as written, digits included.
+      const priced =
+        opts.currency === 'off' &&
+        (knownCode || symbols.some(([sym]) => out.trimEnd().endsWith(sym) || rest.trimStart().startsWith(sym)));
+      const parsed = unsafe || priced ? null : parseWritten(raw);
 
       if (parsed) {
         if (pct && opts.percent) {

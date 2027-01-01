@@ -169,3 +169,11 @@ test('Spanish does not group four-digit numbers, but German does — this is not
   assert.equal(norm(fmt('$1,234.50', 'de')), '1.234,50 $');
   assert.equal(norm(fmt('12,345 items', 'es')), '12.345 items', 'five digits DO group in Spanish');
 });
+
+test('currency "off" leaves an amount of money exactly as written', () => {
+  const opts = { numbers: true, percent: true, currency: 'off' };
+  for (const text of ['$1,000 a year', '$ 1,000', '1,000 USD', '1,000 €', '$10', '€1,234.50']) {
+    assert.equal(formatText(text, 'de', opts).text, text);
+  }
+  assert.equal(formatText('1,000 words', 'de', opts).text, '1.000 words');
+});

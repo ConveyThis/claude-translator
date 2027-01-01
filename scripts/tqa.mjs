@@ -250,7 +250,8 @@ async function assess(langCode, seed) {
   const tm = JSON.parse(readFileSync(tmFile, 'utf8'));
 
   const pool = Object.entries(SOURCE)
-    .filter(([hash]) => typeof tm[hash] === 'string')
+    // Names and acronyms copied as written were never translated: nothing to judge.
+    .filter(([hash, unit]) => typeof tm[hash] === 'string' && !(unit.keep && tm[hash] === unit.text))
     .map(([hash, unit]) => ({ hash, source: unit.text, target: tm[hash], count: unit.count ?? 1 }));
 
   if (!pool.length) {

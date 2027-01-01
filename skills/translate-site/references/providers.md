@@ -19,6 +19,7 @@ talks through a small adapter. Three ship with the project; anything else is one
 | `anthropic` | `claude-haiku-4-5` | `ANTHROPIC_API_KEY` | The default. |
 | `gemini` | `gemini-2.5-flash-lite` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | Roughly a tenth the cost — see [throughput-and-cost.md](throughput-and-cost.md). |
 | `openai` | `gpt-5.6-luna` | `OPENAI_API_KEY` | Any OpenAI-compatible endpoint, including local ones. |
+| `conveythis` | none | `CONVEYTHIS_API_KEY` | The ConveyThis website translation API. [See below](#conveythis). |
 | `./my-provider.mjs` | — | yours | A path is imported directly. See below. |
 
 `--provider` and `--model` on the command line override the config for one run.
@@ -63,6 +64,59 @@ a differently-named variable.
 
 ---
 
+## ConveyThis
+
+```json
+{
+  "provider": "conveythis",
+  "conveythis": { "concurrency": 4, "batchSegments": 100 }
+}
+```
+
+```bash
+node scripts/i18n/translate.mjs --lang fr --dry   # what would be sent. No key, no request
+node scripts/i18n/translate.mjs --lang fr         # CONVEYTHIS_API_KEY in the environment or .env
+```
+
+It calls `POST https://api.conveythis.com/website/translate/` the way the ConveyThis edge
+Worker does. `apiBaseUrl` changes the host (a test server, say). Plain `http` is accepted
+for `localhost` only, so the key never travels unencrypted.
+
+**Before the first run.** The domain in `baseUrl` must be an active domain of the account
+that owns the key, the target language must be enabled on it, and the plan must allow that
+many languages. Otherwise the API refuses and the run stops with its message.
+
+**It writes.** Each new string is translated, stored against the page it was first found on
+(`referrer`), kept in the project's translation memory, and counted in words against the
+quota. Translations the project already holds are served from storage. Whether a stored
+string is counted again depends on the account's plan.
+
+**How blocks are sent.** As separate text nodes, never with `<0>` placeholders. The API does
+not treat those as markup, so nothing on the server protects or checks them, and a damaged
+answer would be stored and returned again on every retry. Text nodes are also how a
+project's existing translations are keyed. The block is rebuilt locally around your original
+tags. The cost: a translator sees less context across an inline tag.
+
+**Partial answers.** The API can answer `success` with some strings missing (word limit,
+translation stopped, a provider failure). Those are asked for again, then reported in
+`i18n/tm/{lang}.failures.json`. A block with any piece missing stays in the source language.
+Ten requests in a row with nothing usable stop the run.
+
+**Not sent:** text without letters, URLs and e-mail addresses, `doNotTranslate` names that
+make up a whole text node, `keep` glossary terms, and any piece of a block for which
+`seed-tm.mjs` found a stored translation (it is used as it is). `translate` glossary rules are **not**
+sent: put them in the project's own glossary.
+
+| `conveythis.` setting | Default |
+| --- | --- |
+| `batchSegments` / `batchChars` | 100 / 20000 per request |
+| `concurrency` | 4 pages at a time |
+| `maxRetries` | 5, with exponential backoff, on 429, 5xx, network errors and timeouts |
+| `missingRetries` / `missingDelayMs` | 2 / 5000 |
+| `timeoutMs` | 120000 |
+
+---
+
 ## Which Claude model
 
 `claude-haiku-4-5` is the default because bulk segment translation is a high-volume,
@@ -87,7 +141,9 @@ nothing.
 
 ## Writing your own
 
-A provider is a module with two required exports.
+A provider for a chat model is a module with two required exports, `request` and `parse`.
+A machine translation service that takes plain strings can export `translateUnits()`
+instead and run its own requests; `conveythis.mjs` is the example.
 
 ```js
 // my-provider.mjs

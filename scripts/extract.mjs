@@ -38,7 +38,12 @@ import { createHash } from 'crypto';
 import { join, relative } from 'path';
 import { fileURLToPath } from 'url';
 import { parse } from 'parse5';
-import { BUILD_DIR as DIST, I18N_DIR as OUT_DIR, SEG_DIR, LOCALES, LOCALE_DIRS, DNT, ROOT_DIR as ROOT } from './config.mjs';
+import {
+  BUILD_DIR as DIST, I18N_DIR as OUT_DIR, SEG_DIR, LOCALES, LOCALE_DIRS, DNT, ROOT_DIR as ROOT,
+  NO_TRANSLATE_CLASSES, getPages,
+} from './config.mjs';
+import { decodeEntities, isLeftAsWritten } from './html.mjs';
+import { flatSegments } from './units.mjs';
 import { hint, link, docsLink } from './credit.mjs';
 
 // ── Element classification ───────────────────────────────────────────────────
@@ -150,18 +155,27 @@ function isSwitcherLabel(s) {
   return Boolean(m && NATIVE_LABELS.has(m[1]));
 }
 
+/** Anything with a letter in it is a unit. */
 function isTranslatable(s) {
-  if (!s || s.length < 2) return false;
-  if (!RE_HAS_LETTER.test(s)) return false;
-  if (RE_ONLY_NUM.test(s)) return false;
-  if (RE_ONLY_TAGS.test(s)) return false;
-  if (RE_URL.test(s)) return false;
-  if (RE_EMAIL.test(s)) return false;
-  if (DNT_EXACT.has(s)) return false;
-  if (NATIVE_LABELS.has(s)) return false;
-  if (isSwitcherLabel(s)) return false;
-  if (/^[A-Z0-9.+-]{2,8}$/.test(s)) return false;
-  return true;
+  if (!s || !RE_HAS_LETTER.test(s)) return false;
+  return !RE_ONLY_NUM.test(s) && !RE_ONLY_TAGS.test(s);
+}
+
+/**
+ * Units that are normally correct unchanged in every language: names, acronyms, URLs.
+ * translate.mjs copies them without sending them anywhere. They are still extracted, so
+ * that a translation you already have for one ("FAQ") is used by seed-tm.mjs.
+ */
+function isKept(s) {
+  return (
+    s.length < 2 ||
+    RE_URL.test(s) ||
+    RE_EMAIL.test(s) ||
+    DNT_EXACT.has(s) ||
+    NATIVE_LABELS.has(s) ||
+    isSwitcherLabel(s) ||
+    /^[A-Z0-9.+-]{2,8}$/.test(s)
+  );
 }
 
 const hashOf = (s) => createHash('sha1').update(s).digest('hex').slice(0, 16);
@@ -182,12 +196,23 @@ function record(text, kind, sample, el = null) {
     // conflict clears the hint instead and the unit is translated as ordinary prose.
     if (hit.el !== el) hit.el = null;
   } else {
-    sources.set(h, { text, kind, count: 1, sample, el });
+    sources.set(h, { text, kind, count: 1, sample, el, ...(isKept(text) ? { keep: true } : {}) });
   }
   return h;
 }
 
 const isElement = (n) => Boolean(n.tagName);
+/** translate="no", a configured class or a language link: the subtree is left as written. */
+const isProtected = (n) => isLeftAsWritten(n, NO_TRANSLATE_CLASSES);
+
+/** Titles and descriptions that search results cut off; see fit.mjs. */
+const SNIPPET_META = {
+  description: 'description',
+  'og:description': 'description',
+  'twitter:description': 'description',
+  'og:title': 'title',
+  'twitter:title': 'title',
+};
 const hasText = (n) => n.nodeName === '#text' && n.value.trim().length > 0;
 
 /**
@@ -220,11 +245,12 @@ function tokenize(node, html) {
       // the "Translate a Document" button, and so on stayed English while coverage still
       // reported 100%, because coverage measures translated-of-extracted, not
       // extracted-of-translatable.
-      if (SKIP_ELEMENTS.has(tag)) {
+      if (SKIP_ELEMENTS.has(tag) || isProtected(child)) {
         if (!loc) {
           failed = true;
           return;
         }
+        // No `at`: nothing inside an opaque element is ever translated.
         tags.push({ open: html.slice(loc.startOffset, loc.endOffset), close: null });
         text += `<${tags.length - 1}/>`;
         continue;
@@ -239,12 +265,16 @@ function tokenize(node, html) {
       const openTag = html.slice(loc.startTag.startOffset, loc.startTag.endOffset);
 
       if (VOID.has(tag) || !loc.endTag) {
-        tags.push({ open: openTag, close: null });
+        tags.push({ open: openTag, close: null, at: loc.startTag.startOffset });
         text += `<${idx}/>`;
         continue;
       }
 
-      tags.push({ open: openTag, close: html.slice(loc.endTag.startOffset, loc.endTag.endOffset) });
+      tags.push({
+        open: openTag,
+        close: html.slice(loc.endTag.startOffset, loc.endTag.endOffset),
+        at: loc.startTag.startOffset,
+      });
       text += `<${idx}>`;
       walk(child);
       text += `</${idx}>`;
@@ -256,20 +286,16 @@ function tokenize(node, html) {
   return { text, tags };
 }
 
-/** parse5 decodes text nodes for us; loose raw slices need the common entities undone. */
-function decodeEntities(s) {
-  return s
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&');
+/** Where an attribute's value sits inside `name="value"`, and how it was quoted. */
+function valueRange(rawAttribute) {
+  const m = /^[^=]*=\s*(["']?)/.exec(rawAttribute);
+  if (!m) return null;
+  const quote = m[1];
+  return { from: m[0].length, to: rawAttribute.length - quote.length, quote };
 }
 
 function collectAttrs(node, html, segments, pageKey, deep = false) {
+  if (isProtected(node)) return;
   if (node.attrs?.length && node.sourceCodeLocation?.attrs) {
     const attrLocs = node.sourceCodeLocation.attrs;
     const attrMap = Object.fromEntries(node.attrs.map((a) => [a.name, a.value]));
@@ -286,13 +312,19 @@ function collectAttrs(node, html, segments, pageKey, deep = false) {
 
       const aLoc = attrLocs[attr.name];
       if (!aLoc) continue;
-      const rawAttr = html.slice(aLoc.startOffset, aLoc.endOffset);
-      const idx = rawAttr.indexOf(attr.value);
-      if (idx === -1) continue;
+      // The range comes from the markup, not from searching for the decoded value: a
+      // value written with an entity ("Acme&#39;s") never appears decoded, and searching
+      // for it silently dropped the attribute from translation.
+      const range = valueRange(html.slice(aLoc.startOffset, aLoc.endOffset));
+      if (!range) continue;
+
+      const fit = node.tagName === 'meta' && SNIPPET_META[attrMap.name || attrMap.property];
 
       segments.push({
-        start: aLoc.startOffset + idx,
-        end: aLoc.startOffset + idx + attr.value.length,
+        start: aLoc.startOffset + range.from,
+        end: aLoc.startOffset + range.to,
+        ...(range.quote === '"' ? {} : { quote: range.quote }),
+        ...(fit ? { fit } : {}),
         hash: record(
           value,
           `attr:${attr.name}`,
@@ -349,22 +381,30 @@ function collectJsonLd(textNode, html, segments, pageKey) {
   };
   walk(data);
 
-  const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Match on the DECODED string. Generators escape differently (Hugo writes \u0026 for
+  // "&"), so re-encoding the value and searching for that text misses it.
+  const wanted = new Map(pairs.map(({ key, value }) => [JSON.stringify([key, value]), value]));
+  const PAIR = /"((?:[^"\\]|\\.)*)"(\s*:\s*)"((?:[^"\\]|\\.)*)"/g;
 
-  for (const { key, value } of pairs) {
-    const escaped = JSON.stringify(value).slice(1, -1);
-    const re = new RegExp('("' + escapeRe(key) + '"\\s*:\\s*")' + escapeRe(escaped) + '(")', 'g');
-    for (const m of body.matchAll(re)) {
-      const valueStart = m.index + m[1].length;
-      segments.push({
-        start: loc.startOffset + valueStart,
-        end: loc.startOffset + valueStart + escaped.length,
-        hash: record(value.trim(), 'jsonld', pageKey),
-        kind: 'jsonld',
-        tags: [],
-        escaped: true,
-      });
+  for (const m of body.matchAll(PAIR)) {
+    let key;
+    let value;
+    try {
+      key = JSON.parse(`"${m[1]}"`);
+      value = JSON.parse(`"${m[3]}"`);
+    } catch {
+      continue;
     }
+    if (!wanted.has(JSON.stringify([key, value]))) continue;
+    const valueStart = m.index + m[0].length - 1 - m[3].length;
+    segments.push({
+      start: loc.startOffset + valueStart,
+      end: loc.startOffset + valueStart + m[3].length,
+      hash: record(value.trim(), 'jsonld', pageKey),
+      kind: 'jsonld',
+      tags: [],
+      escaped: true,
+    });
   }
 }
 
@@ -386,10 +426,11 @@ function collect(node, html, segments, pageKey) {
     return;
   }
   if (tag && SKIP_ELEMENTS.has(tag)) return;
+  if (isProtected(node)) return;
 
   const kids = node.childNodes ?? [];
   const directText = kids.some(hasText);
-  const elementKids = kids.filter(isElement).filter((c) => !SKIP_ELEMENTS.has(c.tagName));
+  const elementKids = kids.filter(isElement).filter((c) => !SKIP_ELEMENTS.has(c.tagName) && !isProtected(c));
   const allInline = elementKids.every((c) => INLINE.has(c.tagName));
 
   const loc = node.sourceCodeLocation;
@@ -406,13 +447,32 @@ function collect(node, html, segments, pageKey) {
         const lead = raw.length - raw.trimStart().length;
         const trail = raw.length - raw.trimEnd().length;
 
-        segments.push({
+        const block = {
           start: innerStart + lead,
           end: innerEnd - trail,
           hash: record(trimmed, 'block', pageKey, tag),
           kind: 'block',
           tags: unit.tags.map((t) => [t.open, t.close]),
-        });
+          ...(tag === 'title' ? { fit: 'title' } : {}),
+        };
+        segments.push(block);
+
+        // An inline child's title or alt sits INSIDE the range the block replaces, so it
+        // cannot be a splice of its own: the two would overlap. It travels with the block
+        // and is written into that child's tag when the block is rebuilt.
+        const attrs = [];
+        collectAttrs(node, html, attrs, pageKey, true);
+        for (const attr of attrs) {
+          if (attr.start < block.start || attr.end > block.end) {
+            segments.push(attr);
+            continue;
+          }
+          const index = unit.tags.findIndex(
+            (t) => t.at !== undefined && attr.start >= t.at && attr.end <= t.at + t.open.length
+          );
+          if (index !== -1) (block.inner ??= []).push({ ...attr, tag: index, at: unit.tags[index].at });
+        }
+        return;
       }
       // The block is one unit — do not descend, but its own and its inline
       // children's attributes still need collecting.
@@ -428,17 +488,26 @@ function collect(node, html, segments, pageKey) {
       if (!hasText(child)) continue;
       const cLoc = child.sourceCodeLocation;
       if (!cLoc) continue;
-      const raw = html.slice(cLoc.startOffset, cLoc.endOffset);
-      const trimmed = raw.trim();
-      if (!isTranslatable(decodeEntities(trimmed))) continue;
-      const lead = raw.length - raw.trimStart().length;
-      segments.push({
-        start: cLoc.startOffset + lead,
-        end: cLoc.startOffset + lead + trimmed.length,
-        hash: record(decodeEntities(trimmed), 'text', pageKey, tag),
-        kind: 'text',
-        tags: [],
-      });
+      // A stray or broken tag (an end tag that closes nothing) does not split the text
+      // node parse5 reports, so the raw range can hold markup. Only the text between
+      // such tags is ours to replace.
+      let offset = cLoc.startOffset;
+      for (const part of html.slice(cLoc.startOffset, cLoc.endOffset).split(/(<!--[\s\S]*?-->|<[/!a-zA-Z][^>]*>)/)) {
+        const at = offset;
+        offset += part.length;
+        if (part.startsWith('<') && part.endsWith('>')) continue;
+        const trimmed = part.trim();
+        const decoded = decodeEntities(trimmed).trim();
+        if (!isTranslatable(decoded)) continue;
+        const start = at + part.length - part.trimStart().length;
+        segments.push({
+          start,
+          end: start + trimmed.length,
+          hash: record(decoded, 'text', pageKey, tag),
+          kind: 'text',
+          tags: [],
+        });
+      }
     }
   }
 
@@ -447,9 +516,19 @@ function collect(node, html, segments, pageKey) {
 
 // ── Main ─────────────────────────────────────────────────────────────────────
 
+const pageKeyOf = (relativePath) =>
+  relativePath
+    .replace(/(^|\/)index\.html$/, '')
+    .replace(/\.html$/, '') || 'index';
+
+// Only pages that will get a localised copy. Extracting the others (404, admin shells,
+// stray .html fragments) would put their text on the translation bill for nothing.
+const localised = new Set(getPages().map((slug) => slug || 'index'));
+
 const files = readdirSync(DIST, { recursive: true })
   .filter((p) => typeof p === 'string' && p.endsWith('.html'))
   .filter((p) => !LOCALE_DIRS.has(p.split('/')[0]))
+  .filter((p) => localised.has(pageKeyOf(p)))
   .map((p) => join(DIST, p))
   .sort();
 
@@ -497,10 +576,7 @@ for (const file of files) {
     linkedDocs.add(m[1]);
   }
 
-  const pageKey =
-    relative(DIST, file)
-      .replace(/\/index\.html$/, '')
-      .replace(/\.html$/, '') || 'index';
+  const pageKey = pageKeyOf(relative(DIST, file));
 
   const doc = parse(html, { sourceCodeLocationInfo: true });
   const segments = [];
@@ -522,8 +598,9 @@ for (const file of files) {
     JSON.stringify({ page: pageKey, file: relative(ROOT, file), segments })
   );
 
-  manifest.push({ page: pageKey, file: relative(ROOT, file), segments: segments.length });
-  totalSegments += segments.length;
+  const count = flatSegments(segments).length;
+  manifest.push({ page: pageKey, file: relative(ROOT, file), segments: count });
+  totalSegments += count;
 }
 
 const sorted = [...sources.entries()].sort((a, b) => b[1].count - a[1].count);
@@ -534,13 +611,17 @@ writeFileSync(
   JSON.stringify({ pages: manifest.length, totalSegments, pages_: manifest }, null, 2)
 );
 
-const words = [...sources.values()].reduce((n, v) => n + v.text.split(/\s+/).length, 0);
+const toTranslate = [...sources.values()].filter((v) => !v.keep);
+const words = toTranslate.reduce((n, v) => n + v.text.split(/\s+/).length, 0);
 const byKind = {};
 for (const v of sources.values()) byKind[v.kind] = (byKind[v.kind] ?? 0) + 1;
 
 console.log(`pages scanned:  ${files.length}`);
 console.log(`segments:       ${totalSegments.toLocaleString()}`);
-console.log(`unique units:   ${sources.size.toLocaleString()}  (${words.toLocaleString()} words)`);
+console.log(
+  `unique units:   ${sources.size.toLocaleString()}  (${words.toLocaleString()} words to translate, ` +
+    `${(sources.size - toTranslate.length).toLocaleString()} names and acronyms kept as written)`
+);
 console.log(`by kind:        ${JSON.stringify(byKind)}`);
 console.log(`\nwrote i18n/source.json + i18n/segments/ (${manifest.length} files)`);
 

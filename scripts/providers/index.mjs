@@ -1,7 +1,7 @@
 /**
  * Provider resolution.
  *
- * Three built-ins, plus any local file: set `provider` to a path ending in `.mjs` and
+ * Four built-ins, plus any local file: set `provider` to a path ending in `.mjs` and
  * it is imported as-is. The interface is four exports — see references/providers.md.
  *
  * ── Why inference exists ─────────────────────────────────────────────────────
@@ -18,8 +18,9 @@ import { resolve } from 'path';
 import * as gemini from './gemini.mjs';
 import * as anthropic from './anthropic.mjs';
 import * as openai from './openai.mjs';
+import * as conveythis from './conveythis.mjs';
 
-export const BUILTIN = { gemini, anthropic, openai };
+export const BUILTIN = { gemini, anthropic, openai, conveythis };
 
 /** The provider used when a config names neither a provider nor a model. */
 export const DEFAULT_PROVIDER = 'anthropic';
@@ -56,7 +57,7 @@ export async function loadProvider({ provider, model, root }) {
       console.error(`Could not load custom provider "${name}" (${abs}):\n  ${err.message}`);
       process.exit(1);
     }
-    for (const fn of ['request', 'parse']) {
+    for (const fn of typeof mod.translateUnits === 'function' ? [] : ['request', 'parse']) {
       if (typeof mod[fn] !== 'function') {
         console.error(`Custom provider "${name}" does not export ${fn}(). See references/providers.md.`);
         process.exit(1);

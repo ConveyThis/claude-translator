@@ -30,6 +30,7 @@ import {
   BUILD_DIR as DIST, BASE_URL as BASE, LOCALES as LANG_ROWS,
   BY_PATH, RTL, getPages, I18N_DIR, ROOT_DIR,
 } from './config.mjs';
+import { tagsNamed, jsonLdBlocks, ogLocaleFor } from './html.mjs';
 import { creditBlock } from './credit.mjs';
 
 const ROOT = ROOT_DIR;
@@ -55,18 +56,7 @@ const LOCALES = args.lang ? String(args.lang).split(',') : LANG_ROWS.map((r) => 
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-const attrs = (tag) => Object.fromEntries([...tag.matchAll(/([\w:-]+)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
-
-function findTag(html, re, test) {
-  for (const m of html.matchAll(re)) {
-    const a = attrs(m[0]);
-    if (test(a)) return a;
-  }
-  return null;
-}
-
-const LINK_RE = /<link[^>]*>/g;
-const META_RE = /<meta[^>]*>/g;
+const findTag = (html, name, test) => tagsNamed(html, name).find(test) ?? null;
 
 const pageUrl = (lang, slug) =>
   lang ? (slug ? `${BASE}/${lang}/${slug}` : `${BASE}/${lang}`) : slug ? `${BASE}/${slug}` : `${BASE}/`;
@@ -76,6 +66,8 @@ const pageUrl = (lang, slug) =>
 const findings = [];
 const add = (check, page, detail) => findings.push({ check, page, detail });
 const counts = {};
+/** What the English page says, so a locale page is compared with its own original. */
+const english = new Map();
 const bump = (k) => (counts[k] = (counts[k] ?? 0) + 1);
 
 // ── Per-page audit ───────────────────────────────────────────────────────────
@@ -102,7 +94,7 @@ function auditPage(lang, slug) {
   bump('pages');
 
   // ── canonical ──
-  const canon = findTag(html, LINK_RE, (a) => a.rel === 'canonical');
+  const canon = findTag(html, 'link', (a) => a.rel === 'canonical');
   if (!canon) add('canonical-missing', id, 'no rel=canonical');
   else {
     if (canon.href !== self) add('canonical-wrong', id, `${canon.href} ≠ ${self}`);
@@ -111,28 +103,34 @@ function auditPage(lang, slug) {
   }
 
   // ── hreflang set ──
-  const alts = [...html.matchAll(LINK_RE)].map((m) => attrs(m[0])).filter((a) => a.rel === 'alternate' && a.hreflang);
+  const alts = tagsNamed(html, 'link').filter((a) => a.rel === 'alternate' && a.hreflang);
   const codes = alts.map((a) => a.hreflang);
   const byCode = Object.fromEntries(alts.map((a) => [a.hreflang, a.href]));
+  const robots = findTag(html, 'meta', (a) => a.name === 'robots');
+  const noindex = /noindex/i.test(robots?.content ?? '');
+  // A page kept out of the index that declares no alternates at all is consistent.
+  const hreflangExpected = !noindex || codes.length > 0;
 
-  if (codes.length !== EXPECTED_CODES.size) {
+  if (hreflangExpected && codes.length !== EXPECTED_CODES.size) {
     add('hreflang-count', id, `${codes.length} tags, expected ${EXPECTED_CODES.size}`);
   }
   const dupes = codes.filter((c, i) => codes.indexOf(c) !== i);
   if (dupes.length) add('hreflang-duplicate', id, [...new Set(dupes)].join(','));
 
   for (const c of codes) if (!EXPECTED_CODES.has(c)) add('hreflang-unexpected-code', id, c);
-  for (const c of EXPECTED_CODES) if (!codes.includes(c)) add('hreflang-missing-code', id, c);
+  for (const c of hreflangExpected ? EXPECTED_CODES : []) if (!codes.includes(c)) add('hreflang-missing-code', id, c);
 
   // self-reference must exist and equal the canonical
   const selfHref = byCode[row.hreflang];
-  if (selfHref === undefined) add('hreflang-self-missing', id, row.hreflang);
+  if (!hreflangExpected) {
+    /* nothing to check */
+  } else if (selfHref === undefined) add('hreflang-self-missing', id, row.hreflang);
   else if (selfHref !== self) add('hreflang-self-wrong', id, `${row.hreflang}=${selfHref} ≠ ${self}`);
   else if (canon && selfHref !== canon.href) add('hreflang-canonical-mismatch', id, `${selfHref} ≠ ${canon.href}`);
 
   // en and x-default must point at the English original
-  if (byCode['en'] !== enUrl) add('hreflang-en-wrong', id, `${byCode['en']} ≠ ${enUrl}`);
-  if (byCode['x-default'] !== enUrl) add('hreflang-xdefault-wrong', id, `${byCode['x-default']} ≠ ${enUrl}`);
+  if (hreflangExpected && byCode['en'] !== enUrl) add('hreflang-en-wrong', id, `${byCode['en']} ≠ ${enUrl}`);
+  if (hreflangExpected && byCode['x-default'] !== enUrl) add('hreflang-xdefault-wrong', id, `${byCode['x-default']} ≠ ${enUrl}`);
 
   for (const [c, href] of Object.entries(byCode)) {
     if (!href?.startsWith('https://')) add('hreflang-protocol', id, `${c}=${href}`);
@@ -148,29 +146,32 @@ function auditPage(lang, slug) {
   }
 
   // ── og ──
-  const ogUrl = findTag(html, META_RE, (a) => a.property === 'og:url');
+  const ogUrl = findTag(html, 'meta', (a) => a.property === 'og:url');
   if (ogUrl && ogUrl.content !== self) add('og-url-wrong', id, `${ogUrl.content} ≠ ${self}`);
-  const ogLocale = findTag(html, META_RE, (a) => a.property === 'og:locale');
-  if (ogLocale && ogLocale.content !== row.hreflang)
-    add('og-locale-wrong', id, `${ogLocale.content} ≠ ${row.hreflang}`);
+  const ogLocale = findTag(html, 'meta', (a) => a.property === 'og:locale');
+  if (!lang) english.set(slug, { ogLocale: ogLocale?.content, noindex });
+  else if (ogLocale) {
+    const want = ogLocaleFor(row, english.get(slug)?.ogLocale);
+    if (ogLocale.content !== want) add('og-locale-wrong', id, `${ogLocale.content} ≠ ${want}`);
+  }
 
   // ── robots ──
-  const robots = findTag(html, META_RE, (a) => a.name === 'robots');
-  if (robots && /noindex/i.test(robots.content ?? '')) add('noindex', id, robots.content);
+  // A page that is noindex in the source language stays noindex; only a NEW one is a defect.
+  if (noindex && lang && !english.get(slug)?.noindex) add('noindex', id, robots.content);
+  if (noindex) bump('pages-noindex');
 
   // ── html lang ──
-  const htmlTag = /<html[^>]*>/.exec(html)?.[0] ?? '';
-  const htmlLang = /\slang="([^"]*)"/.exec(htmlTag)?.[1];
+  const htmlLang = tagsNamed(html, 'html')[0]?.lang;
   if (htmlLang !== row.hreflang) add('html-lang-wrong', id, `${htmlLang} ≠ ${row.hreflang}`);
 
   // ── JSON-LD ──
   let sawWebPage = false;
-  for (const m of html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)) {
+  for (const body of jsonLdBlocks(html)) {
     let data;
     try {
-      data = JSON.parse(m[1]);
+      data = JSON.parse(body);
     } catch {
-      add('jsonld-invalid', id, m[1].slice(0, 60));
+      add('jsonld-invalid', id, body.slice(0, 60));
       continue;
     }
     bump('jsonld-blocks');
@@ -178,7 +179,9 @@ function auditPage(lang, slug) {
       if (Array.isArray(n)) return n.forEach(walk);
       if (!n || typeof n !== 'object') return;
       const types = [].concat(n['@type'] ?? []);
-      if (typeof n.inLanguage === 'string' && n.inLanguage !== row.hreflang) {
+      // The source pages may name a region ("en-US"); a localised page carries the locale.
+      const sameLanguage = n.inLanguage === row.hreflang || (!lang && n.inLanguage?.split?.('-')[0] === 'en');
+      if (typeof n.inLanguage === 'string' && !sameLanguage) {
         add('jsonld-inlanguage', id, `${types.join('/')}: ${n.inLanguage} ≠ ${row.hreflang}`);
       }
       if (types.includes('WebPage')) {
@@ -220,7 +223,9 @@ else {
     }
     const urls = [...readFileSync(f, 'utf8').matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
     totalUrls += urls.length;
-    if (urls.length !== SITEMAP_SLUGS.length) {
+    // A sitemap may list every page, or leave the noindex ones out.
+    const indexable = SITEMAP_SLUGS.filter((slug) => !english.get(slug)?.noindex).length;
+    if (urls.length !== SITEMAP_SLUGS.length && urls.length !== indexable) {
       add('sitemap-url-count', rel, `${urls.length} urls, expected ${SITEMAP_SLUGS.length}`);
     }
     // every listed URL must exist as a built page
