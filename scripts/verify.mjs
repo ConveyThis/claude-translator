@@ -25,10 +25,12 @@
  *                        makes it gate, because inflection makes strictness noisy.
  *   8. Numeric integrity numbers that changed value between source and translation.
  *                        Gates by default: a silently rewritten price is a commercial
- *                        problem, and no other gate can see it.
+ *                        problem, and no other gate can see it. Text reused through
+ *                        seed-tm.mjs is already published, so there it warns. Both are
+ *                        listed in i18n/number-review.json.
  */
 
-import { readFileSync, readdirSync, existsSync } from 'fs';
+import { readFileSync, readdirSync, existsSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
 import { parse } from 'parse5';
@@ -38,8 +40,9 @@ import {
   BY_PATH, RTL, getPages, I18N_DIR, TM_DIR, SOURCE_FILE, ROOT_DIR, DNT, GLOSSARY,
   NO_TRANSLATE_CLASSES,
 } from './config.mjs';
-import { tagsNamed, jsonLdBlocks, isNoTranslate } from './html.mjs';
-import { flatSegments, numeralDrift } from './units.mjs';
+import { tagsNamed, jsonLdBlocks, isLeftAsWritten } from './html.mjs';
+import { flatSegments, numeralDrift, numberProblem, textNodes } from './units.mjs';
+import { readSeed } from './provenance.mjs';
 import { creditBlock, markerBytes, GENERATOR_NAME, PRIOR_GENERATOR_NAMES } from './credit.mjs';
 import { checkCompliance } from './glossary.mjs';
 
@@ -295,7 +298,7 @@ function visibleText(html) {
       const t = n.value.replace(/\s+/g, ' ').trim();
       if (t) out.push(t);
     }
-    const next = skip || TEXT_SKIP.has(n.tagName) || isNoTranslate(n, NO_TRANSLATE_CLASSES);
+    const next = skip || TEXT_SKIP.has(n.tagName) || isLeftAsWritten(n, NO_TRANSLATE_CLASSES);
     for (const c of n.childNodes ?? []) walk(c, next);
   };
   walk(parse(html), false);
@@ -437,6 +440,8 @@ if (GLOSSARY.length === 0) {
 // is a correct difference, not a defect.
 
 console.log('\n[8] numeric integrity');
+const reviewFile = join(I18N_DIR, 'number-review.json');
+const review = existsSync(reviewFile) ? JSON.parse(readFileSync(reviewFile, 'utf8')) : {};
 for (const lang of LANGS) {
   const tmFile = join(TM_DIR, `${lang}.json`);
   if (!existsSync(tmFile)) {
@@ -444,20 +449,58 @@ for (const lang of LANGS) {
     continue;
   }
   const tm = JSON.parse(readFileSync(tmFile, 'utf8'));
+  const seed = readSeed(TM_DIR, lang);
+  const partial = new Set(seed.partial);
+
+  /** Is the difference already there in text you published before? */
+  const isStored = (hash, source, translated) => {
+    if (seed.units[hash]) return true;
+    if (!partial.has(hash)) return false;
+    // Set the stored pieces aside: what is left was translated since, and must be right.
+    let from = source;
+    let to = translated;
+    for (const node of textNodes(source)) {
+      if (!seed.nodes[node]) continue;
+      from = from.replace(node, ' ');
+      to = to.replace(seed.nodes[node], ' ');
+    }
+    return !numeralDrift(from, to);
+  };
+
   const drifted = [];
   for (const [hash, unit] of Object.entries(SOURCE)) {
     const translated = tm[hash];
-    if (typeof translated !== 'string') continue;
+    if (typeof translated !== 'string' || translated === unit.text) continue;
     const drift = numeralDrift(unit.text, translated);
-    if (drift) drifted.push({ src: unit.text.slice(0, 70), out: translated.slice(0, 70), a: drift[0], b: drift[1] });
+    if (!drift) continue;
+    drifted.push({
+      page: unit.sample,
+      source: unit.text,
+      translation: translated,
+      sourceNumbers: drift[0],
+      translationNumbers: drift[1],
+      stored: isStored(hash, unit.text, translated),
+      ...(numberProblem(translated) ? { kind: numberProblem(translated) } : {}),
+    });
   }
-  console.log(`      ${lang}: ${drifted.length} unit(s) whose numbers changed`);
-  for (const d of drifted.slice(0, 5)) {
-    console.log(`        [${d.a.join(', ')}] \u2192 [${d.b.join(', ')}]  ${d.src}\u2026`);
+  review[lang] = drifted;
+
+  const old = drifted.filter((d) => d.stored);
+  const fresh = drifted.filter((d) => !d.stored);
+  console.log(`      ${lang}: ${fresh.length} newly translated unit(s) whose numbers changed`);
+  const dotted = drifted.filter((d) => d.kind).length;
+  if (dotted) console.log(`      ${lang}: ${dotted} of the differences are "8\u30022" written for "8.2"`);
+  if (old.length) console.log(`      ${lang}: warning, ${old.length} stored unit(s) with different numbers (not failing)`);
+  for (const d of [...fresh, ...old].slice(0, 5)) {
+    console.log(
+      `        ${d.stored ? 'stored' : 'new'} · ${d.page} [${d.sourceNumbers.join(', ')}] \u2192 ` +
+        `[${d.translationNumbers.join(', ')}]  ${d.source.slice(0, 60)}\u2026 | ${d.translation.slice(0, 60)}`
+    );
   }
-  if (drifted.length > 5) console.log(`        \u2026 and ${drifted.length - 5} more`);
-  if (drifted.length) fail('numeric-drift', `${lang}: ${drifted.length} unit(s)`);
+  if (drifted.length > 5) console.log(`        \u2026 all of them are in i18n/number-review.json`);
+  if (fresh.length) fail('numeric-drift', `${lang}: ${fresh.length} unit(s)`);
 }
+writeFileSync(reviewFile, JSON.stringify(review, null, 2));
 
 // ── Result ───────────────────────────────────────────────────────────────────
 

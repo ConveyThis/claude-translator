@@ -9,6 +9,7 @@ import { readFileSync, existsSync, readdirSync } from 'fs';
 import { join, resolve } from 'path';
 
 import { loadGlossary } from './glossary.mjs';
+import { TITLE_MAX_WIDTH, DESCRIPTION_MAX_WIDTH } from './fit.mjs';
 
 const ROOT = process.env.I18N_ROOT ? resolve(process.env.I18N_ROOT) : process.cwd();
 const CONFIG_PATH = process.env.I18N_CONFIG ? resolve(process.env.I18N_CONFIG) : join(ROOT, 'i18n.config.json');
@@ -169,7 +170,11 @@ export const GLOSSARY = (() => {
  * parsing when unit conversion lands, and it does nothing today.
  */
 export const LOCALE_FORMAT = (() => {
-  const raw_ = raw.localeFormat ?? {};
+  // false or "off" switches the whole thing off: no text is rewritten.
+  const raw_ =
+    raw.localeFormat === false || raw.localeFormat === 'off'
+      ? { numbers: false, percent: false, currency: 'off' }
+      : (raw.localeFormat ?? {});
   const cfg = {
     numbers: raw_.numbers ?? true,
     percent: raw_.percent ?? true,
@@ -279,6 +284,17 @@ export const JSONLD_URLS = raw.jsonldUrls === 'all' ? 'all' : 'page';
  * "notranslate" is the convention most translation tools already honour.
  */
 export const NO_TRANSLATE_CLASSES = new Set(raw.noTranslateClasses ?? ['notranslate']);
+
+/**
+ * Shorten translated titles and descriptions to search-snippet widths (see fit.mjs).
+ * false (default) | true | { "title": 60, "description": 155 }
+ */
+export const FIT_SNIPPETS = raw.fitSnippets
+  ? {
+      title: Number(raw.fitSnippets.title ?? TITLE_MAX_WIDTH),
+      description: Number(raw.fitSnippets.description ?? DESCRIPTION_MAX_WIDTH),
+    }
+  : null;
 
 /** Settings of the `conveythis` provider. See references/providers.md. */
 export const CONVEYTHIS = raw.conveythis ?? {};

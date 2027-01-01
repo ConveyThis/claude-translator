@@ -31,8 +31,10 @@ import { fileURLToPath } from 'url';
 import {
   BUILD_DIR as DIST, SEG_DIR, TM_DIR, BASE_URL as BASE, LOCALES as LANG_ROWS,
   BY_PATH, RTL, getPages, ROOT_DIR, I18N_DIR, LOCALE_FORMAT, SOURCE_LOCALE, TRAILING_SLASH,
-  INTERNAL_HOSTS, LINK_PARAMS, JSONLD_URLS, EXCLUDED,
+  INTERNAL_HOSTS, LINK_PARAMS, JSONLD_URLS, EXCLUDED, FIT_SNIPPETS, SOURCE_FILE,
 } from './config.mjs';
+import { fitSnippet } from './fit.mjs';
+import { readSeed, storedHashes } from './provenance.mjs';
 import { identityFor } from './locale-identity.mjs';
 import { scriptSafeJson } from './html.mjs';
 import { formatText, intlLocale } from './format-locale.mjs';
@@ -165,6 +167,13 @@ console.log(
 
 let builtPages = 0;
 
+/** Units that are names or acronyms: published as written unless a stored text replaced them. */
+const KEPT = new Set(
+  Object.entries(existsSync(SOURCE_FILE) ? JSON.parse(readFileSync(SOURCE_FILE, 'utf8')) : {})
+    .filter(([, unit]) => unit.keep)
+    .map(([hash]) => hash)
+);
+
 /**
  * Every monetary amount seen, across every locale, written to i18n/locale-format.json.
  *
@@ -181,6 +190,8 @@ for (const lang of LANGS) {
     process.exit(1);
   }
   const tm = JSON.parse(readFileSync(tmFile, 'utf8'));
+  // Reused text is published exactly as it was stored: no number reformatting.
+  const stored = storedHashes(readSeed(TM_DIR, lang));
 
   // A stale locale directory would leave orphan pages behind after a slug is removed.
   rmSync(join(DIST, lang), { recursive: true, force: true });
@@ -208,7 +219,7 @@ for (const lang of LANGS) {
       // their presentation deterministically. Values are never changed — see
       // format-locale.mjs for why currency conversion is permanently out of scope.
       let localized = translated;
-      if (LOCALE_FORMAT.enabled) {
+      if (LOCALE_FORMAT.enabled && !stored.has(hash) && !KEPT.has(hash)) {
         const formatted = formatText(translated, INTL_TAG, LOCALE_FORMAT);
         localized = formatted.text;
         formatCount += formatted.changes.length;
@@ -229,7 +240,10 @@ for (const lang of LANGS) {
         .map((a) => ({ ...a, text: lookup(a.hash) }))
         .filter((a) => a.text !== undefined)
         .sort((a, b) => b.start - a.start);
-      const localized = lookup(seg.hash);
+      let localized = lookup(seg.hash);
+      if (localized !== undefined && seg.fit && FIT_SNIPPETS && !KEPT.has(seg.hash)) {
+        localized = fitSnippet(localized, seg.fit, FIT_SNIPPETS);
+      }
 
       if (localized === undefined) {
         // The block stays in the source language; its translated attributes still apply.
