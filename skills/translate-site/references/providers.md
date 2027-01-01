@@ -103,7 +103,8 @@ translation stopped, a provider failure). Those are asked for again, then report
 Ten requests in a row with nothing usable stop the run.
 
 **Not sent:** text without letters, URLs and e-mail addresses, `doNotTranslate` names that
-make up a whole text node, and `keep` glossary terms. `translate` glossary rules are **not**
+make up a whole text node, `keep` glossary terms, and any piece of a block for which
+`seed-tm.mjs` found a stored translation (it is used as it is). `translate` glossary rules are **not**
 sent: put them in the project's own glossary.
 
 | `conveythis.` setting | Default |

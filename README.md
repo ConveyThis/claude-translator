@@ -231,6 +231,7 @@ read, and this is AGPL software whose point is that you can change them.
 | `trailingSlash` | `"never"` strips the trailing slash from internal links on localised pages. Default `"keep"` |
 | `internalHosts` | Extra host names whose links count as internal, besides `baseUrl`'s |
 | `linkParams` | Language parameters on links to other hosts. See [Links, switchers and structured data](#links-switchers-and-structured-data) |
+| `fitSnippets` | `true`, or `{"title": 60, "description": 155}`: shorten translated titles and descriptions. Default off. See [Titles and descriptions](#titles-and-descriptions) |
 | `jsonldUrls` | `"all"` localises every JSON-LD URL that points at a localised page. Default `"page"` |
 | `noTranslateClasses` | Classes that mark a subtree as not to be translated. Default `["notranslate"]`; `translate="no"` always counts |
 | `conveythis` | Settings of the `conveythis` provider. See [providers.md](skills/translate-site/references/providers.md#conveythis) |
@@ -300,6 +301,26 @@ localised page move too. `Organization` and `Person` nodes, and file URLs, never
 
 **Minified HTML** (Hugo `--minify` and friends) is fine: attributes are read and written with
 or without quotes.
+
+### Titles and descriptions
+
+Translations run longer than their source, so a title that fitted a search result in English
+often does not in German. With `"fitSnippets": true`, the translated `<title>`, `og:title`
+and `twitter:title` are kept within 60 columns (a full-width CJK character counts two):
+first by dropping a trailing ` | Brand` part, otherwise by cutting at a word with `…`.
+`description`, `og:description` and `twitter:description` are kept within 155, preferring
+whole sentences. Body text and structured data are never shortened. It is the same algorithm
+the ConveyThis edge proxy applies.
+
+### What stays as written
+
+- Anything marked `translate="no"` or with a class in `noTranslateClasses`.
+- A link or option that names a language (it has `hreflang` or `lang`, or a `data-i18n-lang`
+  marker): a language is written in its own language. This is decided by that context, not
+  by the word, so "English" in a table of languages is translated like any other text.
+- Names and acronyms (`PDF`, `API`, your brands, language names, URLs, e-mail addresses):
+  copied unchanged without being sent to anyone, **unless you have a stored translation for
+  one**. `seed-tm.mjs` uses yours.
 
 **Pages that stay `noindex`.** A page that is `noindex` in the source language is translated
 and stays `noindex`. If it prints no `hreflang` at all, the gates do not demand any.
@@ -418,6 +439,10 @@ translation, the build fails. A model that quietly ships `$39` where the source 
 passes every other check — the markup is identical, the placeholders match, the length is
 plausible and the Spanish is fluent.
 
+`"localeFormat": false` rewrites nothing at all, and `"currency": "off"` leaves every amount
+of money exactly as written, digits included. Text reused by `seed-tm.mjs` is never
+reformatted.
+
 Things it deliberately leaves alone, because a "fix" here is a corruption: version numbers
 (`Node 20.5.1`), times (`10:30`), IP addresses, ISO dates, phone numbers, fractions, and
 any ungrouped number. Only unambiguous quantities are touched.
@@ -446,13 +471,19 @@ pieces, only when every piece is there. Text is normalised for the lookup alone 
 non-breaking spaces, entities, straight and curly quotes), and the report says which rule
 matched.
 
+A stored translation wins over the built-in rules: if your file translates "FAQ", that is
+published. Stored text is published exactly as it is, with no number or currency
+reformatting. `"localeFormat": false` switches reformatting off for new text as well.
+
 `i18n/tm/{lang}.seed.json` lists reuse per page, every miss, and every unit that was
 **joined** from several pieces (`"joined": true`). Read those first: nobody ever saw them as
 one sentence, and word order across an inline tag can be wrong.
 
-Expect gates 7 and 8 to report on old translations. A dropped brand name, or "10,000"
-written as "1万", is a property of the stored text, and the gates cannot tell that from a
-mistake. Fix or delete those entries in `i18n/tm/{lang}.json`.
+Expect gates 7 and 8 to report on old translations. Gate 8 **warns** about a different
+number in stored text, because that text is already published, and fails for anything
+translated since. Every difference is listed in `i18n/number-review.json` with its page,
+source and translation. Ordinary style is not counted: "10,000" as "1万", "2 billion" as
+"2 Milliarden", "one" as "1". Correct the entries in `i18n/tm/{lang}.json`.
 
 ## Trusting the output
 
@@ -470,7 +501,7 @@ catch that.
 | 5 | Coverage | share of extracted segments present in the memory |
 | 6 | **Never offered** | visible text the extractor never picked up |
 | 7 | Glossary | a protected brand that got translated, or a pinned term rendered some other way |
-| 8 | Numeric integrity | a number whose **value** changed — `$49` shipped as `$39` |
+| 8 | Numeric integrity | a number whose **value** changed: `$49` shipped as `$39`. Warns, without failing, for text reused by `seed-tm.mjs` |
 
 Gate 6 exists because **coverage is not completeness**. Coverage measures
 translated-of-*extracted*, so it is structurally blind to extraction bugs. A single bug has

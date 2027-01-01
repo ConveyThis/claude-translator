@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   joining per-node translations into blocks, and reports reuse per page, every miss and
   every joined unit.
 - `translate="no"` and the `noTranslateClasses` option keep a subtree out of translation.
+- `fitSnippets`: keep translated titles and descriptions within search-snippet widths.
+- A stored translation now wins over the "leave in English" rules (acronyms such as "FAQ",
+  language names such as "English", brand and format names). Without one they are still
+  copied as written and not sent anywhere. Language links are recognised by context.
+- Text reused by `seed-tm.mjs` is never number-reformatted, and gate 8 warns about it
+  instead of failing. Every number difference is listed in `i18n/number-review.json`.
 - Options: `trailingSlash`, `linkParams`, `jsonldUrls`, `internalHosts`, `sourceLocale`,
   and per-locale `apiCode`, `linkLocale` and `ogLocale`.
 - Language switcher links marked with `hreflang` keep their targets, and the current one
@@ -33,7 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Protocol-relative links (`//host/...`) were given a language prefix, a page called
   `/sitemap` was not, and links to excluded pages led to pages that do not exist.
 - `dir="rtl"` is now added to right-to-left pages whose template prints no `dir`.
-- Gate 8 read "Nov 27, 2026" as the single number 272026.
+- Gate 8 read "Nov 27, 2026" as the single number 272026, and flagged ordinary style
+  ("10,000" as "1万", "billion" as "Milliarden", "one" as "1").
+- A stray or broken tag in the source was captured as part of the text next to it.
+- `localeFormat: false` was read as "everything on", and `currency: "off"` still regrouped
+  the digits of a price.
 - Gate 6 reported a hole for text with a non-breaking space, and for the bare word
   "English", which the extractor skips on purpose.
 - Gate 4 and the SEO audit no longer demand `hreflang` on a `noindex` page that prints none,
