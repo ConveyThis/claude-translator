@@ -37,6 +37,7 @@ import { roleOf, rolePrompt } from './roles.mjs';
 import { hint, link } from './credit.mjs';
 import { loadProvider, extractJson } from './providers/index.mjs';
 import { validate, isUntranslatable } from './units.mjs';
+import { readSeed, writeSeed, seedFile } from './provenance.mjs';
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
 
@@ -319,14 +320,17 @@ const keep = (s) => isUntranslatable(s) || KEEP.has(s);
  * batching and retries; this function owns the memory file, so both kinds of provider
  * are incremental in exactly the same way.
  */
-async function translateSegments(langCode, pending, tm, tmFile) {
+async function translateSegments(langCode, pending, tm, tmFile, seed, saveSeed) {
   const row = LOCALES.find((l) => l.pathCode === langCode);
   const settings = { ...CONVEYTHIS };
   if (args.batch) settings.batchSegments = BATCH_UNITS;
   if (args.concurrency) settings.concurrency = CONCURRENCY;
 
+  // Pieces of a block that you already have a translation for are used, not bought again.
+  const known = new Map(Object.entries(seed.nodes));
+
   if (DRY) {
-    const planned = PROVIDER.plan?.(pending, { siteUrl: BASE_URL, keep });
+    const planned = PROVIDER.plan?.(pending, { siteUrl: BASE_URL, keep, known });
     if (planned) {
       console.log(
         `  would send ${planned.segments.toLocaleString()} segments, ${planned.words.toLocaleString()} words, ` +
@@ -350,6 +354,7 @@ async function translateSegments(langCode, pending, tm, tmFile) {
   let sinceFlush = 0;
   const flush = () => {
     writeFileSync(tmFile, JSON.stringify(tm, null, 2));
+    saveSeed();
     sinceFlush = 0;
   };
 
@@ -364,13 +369,15 @@ async function translateSegments(langCode, pending, tm, tmFile) {
       siteUrl: BASE_URL,
       settings,
       keep,
-      onResult(hash, out) {
+      known,
+      onResult(hash, out, { stored = 0 } = {}) {
         const unit = source[hash];
         const problem = validate(unit.text, out);
         if (problem) failures.push({ hash, problem, source: unit.text.slice(0, 120) });
         else {
           tm[hash] = out;
           translated++;
+          if (stored) seed.partial.push(hash);
         }
       },
       onFail: (failure) => failures.push(failure),
@@ -449,7 +456,25 @@ async function translateLang(langCode, units) {
     }
   }
 
-  const pending = units.filter(([hash]) => !(hash in tm));
+  // Names, acronyms and URLs are copied, not sent to anyone. Unless seed-tm found a stored
+  // translation for one, in which case it is already in the memory.
+  const todo = units.filter(([hash]) => !(hash in tm));
+  const pending = todo.filter(([, unit]) => !unit.keep);
+  for (const [hash, unit] of todo) if (unit.keep) tm[hash] = unit.text;
+  if (!DRY && todo.length > pending.length) {
+    mkdirSync(TM_DIR, { recursive: true });
+    writeFileSync(tmFile, JSON.stringify(tm, null, 2));
+  }
+
+  // What is about to be translated is no longer stored text.
+  const seed = readSeed(TM_DIR, `${langCode}${TAG}`);
+  const redo = new Set(pending.map(([hash]) => hash));
+  for (const hash of redo) delete seed.units[hash];
+  seed.partial = seed.partial.filter((hash) => !redo.has(hash));
+  const saveSeed = () => {
+    if (!DRY && existsSync(seedFile(TM_DIR, `${langCode}${TAG}`))) writeSeed(TM_DIR, `${langCode}${TAG}`, seed);
+  };
+  saveSeed();
 
   // Re-run churn. The memory is keyed by source hash, so on an existing locale the
   // pending share IS the share of the site that changed since last time. A site that
@@ -481,7 +506,7 @@ async function translateLang(langCode, units) {
 
   if (PROVIDER.translateUnits) {
     console.log(`${langCode}: ${pending.length} units to translate`);
-    await translateSegments(langCode, pending, tm, tmFile);
+    await translateSegments(langCode, pending, tm, tmFile, seed, saveSeed);
     if (!DRY) writeFileSync(metaFile, JSON.stringify({ ...meta, glossary: fingerprint }, null, 2));
     return;
   }

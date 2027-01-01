@@ -11,10 +11,15 @@
  * The input is a flat JSON object, { "source text": "translated text" }: the shape of a
  * ConveyThis edge dictionary, and of most string exports.
  *
+ * A stored translation wins over every built-in "leave this in English" rule: if the file
+ * translates "FAQ", that is used. Names and acronyms the file does not cover stay as they
+ * are written.
+ *
  * Writes  i18n/tm/{lang}.json       hash → translation (existing entries are kept unless
  *                                   you pass --overwrite)
  *         i18n/tm/{lang}.seed.json  how each entry was matched, which were joined from
- *                                   several pieces, what is missing, and reuse per page
+ *                                   several pieces, what is missing, and reuse per page.
+ *                                   The builder and the numeric gate read it too.
  */
 
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from 'fs';
@@ -26,6 +31,7 @@ import {
 } from './config.mjs';
 import { checkMap, makeLookup, seedUnit, RULES } from './tm-lookup.mjs';
 import { flatSegments, isUntranslatable, textNodes } from './units.mjs';
+import { readSeed, writeSeed } from './provenance.mjs';
 
 const { values: args } = parseArgs({
   options: {
@@ -89,20 +95,41 @@ for (const lang of LANGS) {
   const tm = existsSync(tmFile) ? JSON.parse(readFileSync(tmFile, 'utf8')) : {};
 
   const rules = Object.fromEntries([...RULES.map(([name]) => [name, 0]), ['kept', 0]]);
+  const previous = readSeed(TM_DIR, lang);
   const matched = {};
+  const nodes = {};
   const misses = [];
   const have = new Set();
+  /** Names and acronyms with nothing stored: nothing to translate, nothing reused. */
+  const asWritten = new Set();
   let added = 0;
   let joinedCount = 0;
 
+  /** Stored pieces of a unit that still has to be translated. */
+  const rememberPieces = (text) => {
+    for (const node of textNodes(text)) {
+      const hit = /\p{L}/u.test(node) && find(node);
+      if (hit) nodes[node] = hit.translation;
+    }
+  };
+
   for (const [hash, unit] of Object.entries(source)) {
-    if (hash in tm && !args.overwrite) {
+    // A kept unit that translate.mjs copied is a placeholder, not a translation.
+    const copied = unit.keep && tm[hash] === unit.text;
+    if (hash in tm && !args.overwrite && !copied) {
       have.add(hash);
+      if (previous.units[hash]) matched[hash] = previous.units[hash];
       continue;
     }
     const result = seedUnit(unit.text, find, keep);
+    if (unit.keep && (result.text === undefined || result.rule === 'kept')) {
+      tm[hash] = unit.text;
+      asWritten.add(hash);
+      continue;
+    }
     if (result.text === undefined) {
       misses.push({ hash, count: unit.count, page: unit.sample, text: unit.text, missing: result.missing });
+      rememberPieces(unit.text);
       if (hash in tm) have.add(hash);
       continue;
     }
@@ -119,13 +146,14 @@ for (const lang of LANGS) {
   let seen = 0;
   let reused = 0;
   for (const p of pages) {
-    const hit = p.hashes.filter((h) => have.has(h)).length;
-    byPage[p.page] = { segments: p.hashes.length, reused: hit, percent: pct(hit, p.hashes.length) };
-    seen += p.hashes.length;
+    const hashes = p.hashes.filter((h) => !asWritten.has(h));
+    const hit = hashes.filter((h) => have.has(h)).length;
+    byPage[p.page] = { segments: hashes.length, reused: hit, percent: pct(hit, hashes.length) };
+    seen += hashes.length;
     reused += hit;
   }
 
-  const total = Object.keys(source).length;
+  const total = Object.keys(source).length - asWritten.size;
   const missingNodes = new Set(misses.flatMap((m) => textNodes(m.text).filter((n) => !keep(n) && !find(n))));
   const missingWords = [...missingNodes].reduce((n, s) => n + words(s), 0);
   const percents = Object.values(byPage).map((p) => p.percent).sort((a, b) => a - b);
@@ -137,6 +165,7 @@ for (const lang of LANGS) {
     segmentsPercent: pct(reused, seen),
     added,
     joined: joinedCount,
+    keptAsWritten: asWritten.size,
     rules,
     pages: pages.length,
     pagesComplete: percents.filter((p) => p === 100).length,
@@ -160,6 +189,7 @@ for (const lang of LANGS) {
     `  matched by: ${Object.entries(rules).filter(([, n]) => n).map(([r, n]) => `${r} ${n.toLocaleString()}`).join(', ') || 'nothing new'}` +
       ` · ${joinedCount.toLocaleString()} joined from several pieces`
   );
+  if (asWritten.size) console.log(`  ${asWritten.size.toLocaleString()} names and acronyms kept as written`);
   console.log(
     `  still to translate: ${misses.length.toLocaleString()} units, ` +
       `${missingNodes.size.toLocaleString()} distinct strings, ${missingWords.toLocaleString()} words`
@@ -171,7 +201,7 @@ for (const lang of LANGS) {
   if (args.dry) continue;
   mkdirSync(TM_DIR, { recursive: true });
   writeFileSync(tmFile, JSON.stringify(tm, null, 2));
-  const report = join(TM_DIR, `${lang}.seed.json`);
-  writeFileSync(report, JSON.stringify({ summary, pages: byPage, units: matched, misses }, null, 2));
+  const partial = previous.partial.filter((h) => h in tm && !matched[h]);
+  writeSeed(TM_DIR, lang, { summary, pages: byPage, units: matched, partial, nodes, misses });
   console.log(`  wrote i18n/tm/${lang}.json and i18n/tm/${lang}.seed.json (every miss is listed there)`);
 }

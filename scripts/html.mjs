@@ -152,6 +152,21 @@ export function isNoTranslate(node, classes) {
 }
 
 /**
+ * A link or option that names a language: `<a hreflang="fr">Français</a>`. A language is
+ * always written in its own language, so the element is left as written. Decided by this
+ * context, never by the word: "English" in a table of languages is ordinary text.
+ */
+export function isLanguageLink(node) {
+  if (!node?.attrs) return false;
+  const has = (name) => node.attrs.some((a) => a.name === name);
+  if (has('data-i18n-lang') || has('data-i18n-current-lang')) return true;
+  return ['a', 'area', 'option', 'button'].includes(node.tagName) && (has('hreflang') || has('lang'));
+}
+
+/** Everything the extractor leaves alone, and gate 6 must therefore not expect. */
+export const isLeftAsWritten = (node, classes) => isNoTranslate(node, classes) || isLanguageLink(node);
+
+/**
  * og:locale for a locale row. `ogLocale` on the row wins. Otherwise, when the source page
  * writes the Open Graph form (en_US), answer in the same form (fr_FR); when it writes a
  * bare code, keep the bare hreflang, which is what earlier releases did.

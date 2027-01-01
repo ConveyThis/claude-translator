@@ -42,7 +42,9 @@ export function checkMap(data, name) {
 export function makeLookup(map) {
   const indexes = RULES.map(() => new Map());
   for (const [source, translation] of Object.entries(map)) {
-    if (!translation.trim()) continue;
+    // An empty string is "no translation". A lone non-breaking space is a translation:
+    // it is how an article that has no equivalent gets removed.
+    if (translation === '') continue;
     let i = 0;
     for (const [, normalise] of RULES) {
       const key = normalise(source);

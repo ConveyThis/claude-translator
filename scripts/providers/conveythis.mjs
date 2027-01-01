@@ -86,8 +86,9 @@ function typeOf(unit) {
  *
  *   units  [[hash, { text, sample, kind, el }]]
  *   keep   (string) => true when the string stays as written and is not sent
+ *   known  Map(string -> translation) already stored: used as is, not sent
  */
-export function plan(units, { siteUrl, keep = isUntranslatable }) {
+export function plan(units, { siteUrl, keep = isUntranslatable, known = new Map() }) {
   const pages = new Map(); // referrer -> [segment]
   const types = new Map(); // segment -> Set
   const tooLong = new Set();
@@ -95,7 +96,7 @@ export function plan(units, { siteUrl, keep = isUntranslatable }) {
 
   for (const [, unit] of units) {
     for (const node of textNodes(unit.text)) {
-      if (keep(node)) continue;
+      if (known.has(node) || keep(node)) continue;
       (types.get(node) ?? types.set(node, new Set()).get(node)).add(typeOf(unit));
       if (seen.has(node)) continue;
       seen.add(node);
@@ -239,7 +240,8 @@ function readAnswer(answer, sent, redact) {
 /**
  * Translate units for one language.
  *
- *   onResult(hash, translated)        a whole unit is ready
+ *   onResult(hash, translated, { stored })  a whole unit is ready; `stored` pieces of it
+ *                                           came from `known`
  *   onFail({ hash, problem, source }) a unit stays in the source language
  *   onBatch(done, total)              after every request, for checkpoints
  *
@@ -248,11 +250,11 @@ function readAnswer(answer, sent, redact) {
  */
 export async function translateUnits({
   units, row, sourceLocale = 'en', key, baseUrl, siteUrl, settings = {}, keep = isUntranslatable,
-  onResult, onFail, onBatch, log, fetchImpl,
+  onResult, onFail, onBatch, log, fetchImpl, known = new Map(),
 }) {
   const s = { ...DEFAULTS, ...settings };
   const url = endpoint(baseUrl);
-  const planned = plan(units, { siteUrl, keep });
+  const planned = plan(units, { siteUrl, keep, known });
   const translations = new Map(); // segment -> translation
   const problems = new Map(); // segment -> why it has none
   const stats = { requests: 0, segments: planned.segments, words: planned.words, translatedSegments: 0 };
@@ -260,14 +262,15 @@ export async function translateUnits({
   const waiting = new Map(); // segment -> units that need it
   const open = new Map(); // hash -> { unit, left }
 
+  const resolve = (core) => known.get(core) ?? (keep(core) ? core : translations.get(core));
   const finish = (hash, unit) => {
-    const joined = joinUnit(splitUnit(unit.text), (core) => (keep(core) ? core : translations.get(core)));
+    const joined = joinUnit(splitUnit(unit.text), resolve);
     open.delete(hash);
-    onResult(hash, joined.text);
+    onResult(hash, joined.text, { stored: textNodes(unit.text).filter((n) => known.has(n)).length });
   };
 
   for (const [hash, unit] of units) {
-    const needed = new Set(textNodes(unit.text).filter((n) => !keep(n)));
+    const needed = new Set(textNodes(unit.text).filter((n) => !known.has(n) && !keep(n)));
     if (needed.size === 0) {
       finish(hash, unit);
       continue;
@@ -372,7 +375,7 @@ export async function translateUnits({
   if (stop) throw stop;
 
   for (const [hash, { unit }] of open) {
-    const node = textNodes(unit.text).find((n) => !keep(n) && !translations.has(n));
+    const node = textNodes(unit.text).find((n) => resolve(n) === undefined);
     onFail?.({ hash, problem: problems.get(node) ?? 'not returned by the API', source: unit.text.slice(0, 120) });
   }
   return stats;

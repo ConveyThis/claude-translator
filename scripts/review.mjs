@@ -211,6 +211,8 @@ for (const lang of LANGS) {
   for (const [hash, translated] of Object.entries(tm)) {
     const src = source[hash]?.text;
     if (!src || typeof translated !== 'string') continue;
+    // Names and acronyms copied as written are not translation defects.
+    if (source[hash].keep && translated === src) continue;
     checked++;
 
     const reasons = [];
