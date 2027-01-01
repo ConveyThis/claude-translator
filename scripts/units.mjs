@@ -92,10 +92,10 @@ const NUM = String.raw`\d+(?:(?:[.,]|[\u00a0\u202f ](?=\d{3}(?!\d)))\d+)*`;
  * German "Billionen" and Spanish "billones" are a million millions, not a thousand.
  */
 const SCALES = [
-  [String.raw`mil millones|milliards?|Milliarden?|Mrd|млрд|миллиард\p{L}{0,3}|billions?|Billion|B`, 1e9],
+  [String.raw`mil millones|milliards?|Milliarden?|Mrd|млрд|миллиард\p{L}{0,3}|billions?|Billion|B|(?:مليار|مليارا|مليارات)(?!\p{L})`, 1e9],
   [String.raw`Billionen|billones|billón|[Tt]rillions?|трлн|триллион\p{L}{0,3}|兆`, 1e12],
-  [String.raw`Millionen|Million|millions?|millones|millón|Mio|млн|миллион\p{L}{0,3}|M`, 1e6],
-  [String.raw`Tausend|thousand|тысяч\p{L}{0,2}|тыс|[Tt]sd|mil|千|K|k|К|к`, 1e3],
+  [String.raw`Millionen|Million|millions?|millones|millón|Mio|млн|миллион\p{L}{0,3}|M|(?:مليون|مليونا|ملايين)(?!\p{L})`, 1e6],
+  [String.raw`Tausend|thousand|тысяч\p{L}{0,2}|тыс|[Tt]sd|mil|千|K|k|К|к|(?:ألف|ألفا|الف|آلاف)(?!\p{L})`, 1e3],
   [String.raw`万`, 1e4],
   [String.raw`億`, 1e8],
 ].map(([pattern, factor]) => ({ pattern, factor, exact: new RegExp(`^(?:${pattern})$`, 'u') }));
@@ -134,6 +134,27 @@ const TRANSLATED_WORDS = [
   [12, /(?<!\p{L})(douze|doce|zwölf|двенадцат\p{L}*)(?!\p{L})|十二/iu],
 ];
 
+/**
+ * The same for Arabic, which also has ordinals ("Step 2" → "the second step") and a dual
+ * form ("2 months" is one word). Only the duals listed here are read. Vowel marks are
+ * removed before matching.
+ */
+const ARABIC_WORDS = [
+  [1, 'واحد|واحدة'],
+  [2, 'اثنان|اثنين|اثنتان|اثنتين|ثاني|ثانية|شهران|شهرين|عامان|عامين|عاملان|عاملين|مرتان|مرتين|خطوتان|خطوتين|نقطتان|نقطتين'],
+  [3, 'ثلاث|ثلاثة|ثالث|ثالثة'],
+  [4, 'أربع|أربعة|رابع|رابعة'],
+  [5, 'خمس|خمسة|خامس|خامسة'],
+  [6, 'ست|ستة|سادس|سادسة'],
+  [7, 'سبع|سبعة|سابع|سابعة'],
+  [8, 'ثمان|ثماني|ثمانية|ثامن|ثامنة'],
+  [9, 'تسع|تسعة|تاسع|تاسعة'],
+  [10, 'عشر|عشرة|عاشر|عاشرة'],
+  [1980, 'ثمانينيات|ثمانينات'],
+  [1990, 'تسعينيات|تسعينات'],
+].map(([value, words]) => [value, new RegExp(`(?<!\\p{L})[وبلف]?(ال)?(${words})(?!\\p{L})`, 'u')]);
+const withoutVowelMarks = (text) => text.replace(/[\u064b-\u0652]/g, '');
+
 /** A month written as a word, in the languages above. */
 const MONTH_WORD =
   /(?<!\p{L})(janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember|января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)(?!\p{L})/iu;
@@ -170,15 +191,19 @@ const ONE_OF = /(?<!\p{L})(un|une|uno|una|ein|eine|einem|einen|einer|один|о
 /** The numbers of a text as comparable values, however each language writes them. */
 export function numeralMultiset(text) {
   const clean = String(text)
-    .replace(/<\/?\d+\/?>/g, ' ')
+    // A line break or picture ends a number: "$1,100<1/>220" is not 1,100,220.
+    .replace(/<\d+\/>/g, ' | ')
+    .replace(/<\/?\d+>/g, ' ')
     .normalize('NFKC') // full-width digits
+    .replace(/[\u064b-\u0652]/g, '')
     .replace(/\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/g, '$1 $2 $3') // 29.07.2026 is a date
     .replace(/(\d)\s?[:h]00(?!\d)/g, '$1') // "9:00" and "9h00" are "9"
     .replace(ONE_OF, '1 ')
     .replace(CJK_NUMBER, cjkValue);
   // Digits glued to a letter are part of a name ("B2B", "H2O"): what follows them is not a
   // multiplier, so "2B" there is not two billion.
-  const named = (m) => /\p{L}/u.test(clean[m.index - 1] ?? '');
+  // Latin and Cyrillic only: Arabic writes "and" onto the number ("و20 مليون").
+  const named = (m) => /[\p{Script=Latin}\p{Script=Cyrillic}]/u.test(clean[m.index - 1] ?? '');
   return [...clean.matchAll(NUMBER_RE)].map((m) => amount(m[1], named(m) ? undefined : m[2])).sort();
 }
 
@@ -244,7 +269,8 @@ export function numeralDrift(source, translated) {
       !eras.includes(n) &&
       !removeOne(clock, n) &&
       !(worded && removeOne(isoMonths, n)) &&
-      !TRANSLATED_WORDS.some(([value, re]) => String(value) === n && re.test(to))
+      !TRANSLATED_WORDS.some(([value, re]) => String(value) === n && re.test(to)) &&
+      !ARABIC_WORDS.some(([value, re]) => String(value) === n && re.test(withoutVowelMarks(to)))
   );
 
   return unexplained.length || missing.length ? [numeralMultiset(source), numeralMultiset(translated)] : null;
