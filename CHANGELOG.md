@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The number check no longer joins two numbers that a line break or picture placeholder
+  separates ("$1,100<1/>220" read as 1,100,220).
+
+### Fixed
+
 - Gate 4 no longer asks a translated page to name itself in hreflang when the English page's
   alternates all point at the English page (a page kept out of the language cluster).
 

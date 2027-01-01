@@ -139,3 +139,9 @@ test('a stored translation may be nothing but a non-breaking space', () => {
 test('attributes nested in a block count as segments', () => {
   assert.equal(flatSegments([{ hash: 'a', inner: [{ hash: 'b' }] }, { hash: 'c' }]).length, 3);
 });
+
+test('numbers on two sides of a line break are two numbers', () => {
+  assert.equal(numeralDrift('a month<0/>$1,100 once a year<1/>You save $220', '\u6708\u306b<0/>\u5e74\u306b\u4e00\u5ea6$1,100<1/>220\u30c9\u30eb\u7bc0\u7d04'), null);
+  assert.deepEqual(numeralMultiset('$1,100<1/>220'), ['1100', '220']);
+  assert.notEqual(numeralDrift('$1,100<1/>You save $220', '$1,100<1/>200'), null);
+});

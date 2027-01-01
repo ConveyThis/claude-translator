@@ -170,7 +170,9 @@ const ONE_OF = /(?<!\p{L})(un|une|uno|una|ein|eine|einem|einen|einer|один|о
 /** The numbers of a text as comparable values, however each language writes them. */
 export function numeralMultiset(text) {
   const clean = String(text)
-    .replace(/<\/?\d+\/?>/g, ' ')
+    // A line break or picture ends a number: "$1,100<1/>220" is not 1,100,220.
+    .replace(/<\d+\/>/g, ' | ')
+    .replace(/<\/?\d+>/g, ' ')
     .normalize('NFKC') // full-width digits
     .replace(/\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/g, '$1 $2 $3') // 29.07.2026 is a date
     .replace(/(\d)\s?[:h]00(?!\d)/g, '$1') // "9:00" and "9h00" are "9"
