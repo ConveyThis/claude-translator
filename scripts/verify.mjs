@@ -319,7 +319,7 @@ function translatable(s) {
   if (s.length < 3) return false;
   if (!/\p{L}/u.test(s)) return false;
   if (/^[\d\s.,:%+\-–—/()]+$/.test(s)) return false;
-  if (DNT_OUTPUT.has(s)) return false;
+  if (DNT_OUTPUT.has(s) || NATIVE_SET.has(s)) return false;
   if (/^[A-Z0-9.+-]{2,8}$/.test(s)) return false;
   if (/^\S+@\S+\.\S+$/.test(s)) return false; // e-mail — extract.mjs skips these too
   if (/^(https?:\/\/|\/\/|mailto:|tel:|#|\/)\S*$/i.test(s)) return false;
@@ -342,7 +342,9 @@ function extractedBlob(slug) {
   const src = SOURCE ?? {};
   return flatSegments(entry.segments)
     .map((s) => (src[s.hash]?.text ?? '').replace(/<\/?\d+\/?>/g, ' '))
-    .join('  ');
+    .join('  ')
+    // Same whitespace folding as visibleText, or a non-breaking space reads as a hole.
+    .replace(/\s+/g, ' ');
 }
 
 const SOURCE = existsSync(SOURCE_FILE)

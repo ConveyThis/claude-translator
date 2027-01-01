@@ -34,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `/sitemap` was not, and links to excluded pages led to pages that do not exist.
 - `dir="rtl"` is now added to right-to-left pages whose template prints no `dir`.
 - Gate 8 read "Nov 27, 2026" as the single number 272026.
+- Gate 6 reported a hole for text with a non-breaking space, and for the bare word
+  "English", which the extractor skips on purpose.
 - Gate 4 and the SEO audit no longer demand `hreflang` on a `noindex` page that prints none,
   and the audit accepts a source `inLanguage` with a region (`en-US`).
 - `extract.mjs` no longer extracts pages that will never be localised (404, admin shells),
