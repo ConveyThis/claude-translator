@@ -73,7 +73,56 @@ test('dates in another order are the same numbers; a changed price is not', () =
   assert.equal(numeralDrift('10,000 words', '10 000 mots'), null);
   assert.equal(numeralDrift('from 1,234.50 a month', 'ab 1.234,50 im Monat'), null);
   assert.ok(numeralDrift('$49 a month', '39 $ par mois'));
-  assert.ok(numeralDrift('3 steps', 'Trois étapes'));
+  assert.ok(numeralDrift('3 steps', '5 étapes'));
+  assert.ok(numeralDrift('12 plans', 'Des forfaits'));
+});
+
+test('ordinary translation style is not a changed number', () => {
+  for (const [source, translated] of [
+    ['10,000 words', '1万語'],
+    ['600,000 words', '60万語'],
+    ['2 million words', '200万語'],
+    ['Top-ups of 10K words', 'Пакеты по 10 000 слов'],
+    ['5,000 words', '5 тыс. слов'],
+    ['One dashboard', '1 つのダッシュボード'],
+    ['a workspace', '1 つのワークスペース'],
+    ['3 steps', 'Trois étapes'],
+    ['4 tips', 'vier Tipps'],
+    ['24/7 support', '24時間365日サポート'],
+    ['24/7 support', 'Поддержка 24 часа в сутки, 7 дней в неделю'],
+    ['Effective 2026-07-29', 'Gültig ab 29.07.2026'],
+    ['９ plans', '9 つのプラン'],
+    ['$2.94 billion', '2,94 Milliarden Dollar'],
+    ['over 1 billion users', 'более 1 миллиарда пользователей'],
+    ['20 million words', '20 миллионов слов'],
+    ['10k+', '10к+'],
+    ['1 language', 'eine Sprache'],
+    ['3rd party plugins', 'Plugins von Drittanbietern'],
+    ['retrieved 2026-10-14', 'получено 14 октября 2026 г.'],
+    ['Updated November 30', 'Aktualisiert am 30.11.'],
+    ['a dashboard and a team', '1 つのダッシュボードと 1 つのチーム'],
+    ['a loss of $105 million', '1億500万ドルの損失'],
+    ['128,400 of 200,000 words', '20万語中12万8400語'],
+    ['The $1.21 Trillion market', '1兆2100億ドル規模の市場'],
+    ['1 million orders', 'un million de commandes'],
+    ['from 10am to 6pm', 'с 10:00 до 18:00'],
+    ['10:00–18:00 New York time', '10h00–18h00, heure de New York'],
+    ['since the 1800s', 'seit dem 19. Jahrhundert'],
+    ['a 24-hour fix', 'un correctif 24 heures sur 24'],
+  ]) {
+    assert.equal(numeralDrift(source, translated), null, `${source} / ${translated}`);
+  }
+  assert.ok(numeralDrift('10,000 words', '1,000 mots'));
+  assert.ok(numeralDrift('2 billion', '2 Billionen'), 'German Billion is a thousand times more');
+  assert.ok(numeralDrift('growth of 8.2%', '8。2% の成長'), 'a broken decimal point is a defect');
+  assert.ok(numeralDrift('$2.94 billion', '2,94 Billionen Dollar'));
+  assert.ok(numeralDrift('$49 a month, $10 to start', '$49 par mois, $49 pour commencer'));
+});
+
+test('a stored translation may be nothing but a non-breaking space', () => {
+  const lookup = makeLookup({ The: '\u00a0', panel: 'Панель' });
+  assert.equal(seedUnit('The <0>panel</0>', lookup).text, '\u00a0 <0>Панель</0>');
+  assert.equal(makeLookup({ The: '' })('The'), null);
 });
 
 test('attributes nested in a block count as segments', () => {

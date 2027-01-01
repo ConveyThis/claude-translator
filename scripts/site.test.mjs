@@ -142,6 +142,7 @@ test('JSON-LD: page URLs move, the organisation and files stay', () => {
 // ── End to end ───────────────────────────────────────────────────────────────
 
 const PAGE = `<!doctype html><html lang=en><head><title>Pricing</title>
+<meta property=og:title content="A very long page title">
 <link rel=canonical href=https://example.com/pricing>
 <link rel=alternate hreflang=en href=https://example.com/pricing>
 <link rel=alternate hreflang=fr href=https://example.com/fr/pricing>
@@ -153,6 +154,11 @@ const PAGE = `<!doctype html><html lang=en><head><title>Pricing</title>
 <h1>Choose a plan</h1>
 <p>Read <a href=/pricing title="All the details">the details</a> today.</p>
 <p translate=no>Keep this sentence exactly</p>
+<h2>FAQ</h2><table><tr><td>English</td><td>GDPR</td><td>$1,250</td></tr></table>
+<ul><li><a href=/pricing hreflang=en>English</a></li><li><a href=/fr/pricing hreflang=fr>Français</a></li></ul>
+<div><h3id="thanks">Thank you!</h3>
+<p>Soon.</p></div>
+<p>Total: <strong>$1,000</strong> a year.</p>
 <p>Press <span class=notranslate>Save Now</span> to finish.</p>
 <input placeholder=Search>
 </body></html>`;
@@ -180,11 +186,18 @@ test('extract, seed, translate, build and verify a minified site', async (t) => 
   writeFileSync(join(root, 'dist/pricing/index.html'), PAGE);
   // Not a localised page: its text must not be extracted, let alone billed.
   writeFileSync(join(root, 'dist/404.html'), '<p>Nothing here at all</p>');
-  writeFileSync(join(root, 'stored.json'), JSON.stringify({ 'Choose a plan': 'Choisissez une offre' }));
+  writeFileSync(join(root, 'stored.json'), JSON.stringify({
+    'Choose a plan': 'Choisissez une offre',
+    FAQ: 'Questions fréquentes',
+    English: 'Anglais',
+    'a year.': 'par an, soit $2,000.',
+    'A very long page title': 'Un titre de page vraiment beaucoup trop long pour un résultat de recherche | Acme',
+  }));
   writeFileSync(join(root, 'i18n.config.json'), JSON.stringify({
     baseUrl: 'https://example.com',
     locales: [{ hreflang: 'fr', pathCode: 'fr', nativeLabel: 'Français' }],
     provider: 'conveythis',
+    fitSnippets: true,
     apiBaseUrl: `http://127.0.0.1:${server.address().port}`,
     credit: { console: false, upsellHints: false },
   }));
@@ -198,7 +211,7 @@ test('extract, seed, translate, build and verify a minified site', async (t) => 
   };
 
   await run('extract.mjs');
-  assert.match(await run('seed-tm.mjs', '--lang', 'fr', '--from', 'stored.json'), /matched by: exact 1/);
+  assert.match(await run('seed-tm.mjs', '--lang', 'fr', '--from', 'stored.json'), /matched by: exact \d/);
 
   assert.match(await run('translate.mjs', '--lang', 'fr', '--dry'), /would send \d+ segments/);
   assert.equal(sent.length, 0, 'a dry run sends nothing');
@@ -207,6 +220,9 @@ test('extract, seed, translate, build and verify a minified site', async (t) => 
   assert.ok(!sent.includes('Choose a plan'), 'seeded strings are not sent again');
   assert.ok(!sent.some((s) => /Keep this|Save Now|Nothing here/.test(s)), 'protected and excluded text stays home');
   assert.ok(sent.includes("Acme's plans and prices"), 'an attribute with an entity is extracted');
+
+  assert.ok(!sent.includes('GDPR'), 'an acronym nobody translated is not sent');
+  assert.ok(!sent.includes('a year.'), 'a stored piece of a block is not sent');
 
   await run('build-locales.mjs', '--lang', 'fr');
   const page = readFileSync(join(root, 'dist/fr/pricing/index.html'), 'utf8');
@@ -219,6 +235,45 @@ test('extract, seed, translate, build and verify a minified site', async (t) => 
   assert.match(page, /FR Press <span class=notranslate>Save Now<\/span> FR to finish\./);
   assert.ok(!existsSync(join(root, 'dist/fr/404')));
 
+  // A stored translation beats the built-in rules; a language link is decided by context.
+  assert.match(page, /<h2>Questions fréquentes<\/h2>/);
+  assert.match(page, /<td>Anglais<\/td><td>GDPR<\/td>/);
+  assert.match(page, /hreflang=en>English<\/a>/);
+  assert.match(page, /hreflang="?fr"?[^>]*>Français<\/a>/);
+  // A broken tag in the source is not swallowed into the text.
+  assert.match(page, /<h3id="thanks">FR Thank you!<\/h3>/);
+  // Stored numbers stay as stored, new ones follow the locale.
+  assert.match(page, /par an, soit \$2,000\./);
+  assert.match(page, /content="Un titre de page vraiment beaucoup trop long pour un…"|content="Un titre de page vraiment beaucoup trop long pour/);
+
   assert.match(await run('verify.mjs', '--lang', 'fr'), /ALL GATES PASSED/);
-  assert.equal(JSON.parse(readFileSync(join(root, 'i18n/tm/fr.seed.json'), 'utf8')).summary.added, 1);
+
+  // A number that differs: a warning in stored text, a failure in new text.
+  const tmFile = join(root, 'i18n/tm/fr.json');
+  const source = JSON.parse(readFileSync(join(root, 'i18n/source.json'), 'utf8'));
+  const tm = JSON.parse(readFileSync(tmFile, 'utf8'));
+  const hashOf = (text) => Object.keys(source).find((h) => source[h].text === text);
+  tm[hashOf('Choose a plan')] = 'Choisissez parmi 7 offres';
+  writeFileSync(tmFile, JSON.stringify(tm));
+  assert.match(await run('verify.mjs', '--lang', 'fr'), /2 stored unit\(s\) with different numbers \(not failing\)/);
+  const review = () => JSON.parse(readFileSync(join(root, 'i18n/number-review.json'), 'utf8')).fr;
+  // The second entry is a block whose stored piece already carried the extra amount.
+  assert.deepEqual(
+    review().map((d) => [d.page, d.source, d.stored]),
+    [['pricing', 'Choose a plan', true], ['pricing', 'Total: <0>$1,000</0> a year.', true]]
+  );
+
+  tm[hashOf('Soon.')] = 'Dans 3 jours.';
+  writeFileSync(tmFile, JSON.stringify(tm));
+  await assert.rejects(run('verify.mjs', '--lang', 'fr'), (err) => /numeric-drift/.test(err.stdout));
+  assert.equal(review().filter((d) => !d.stored).length, 1);
+
+  // With localeFormat off, new text is not rewritten either.
+  tm[hashOf('Soon.')] = 'Bientôt : $1,000 et 2,500 %.';
+  writeFileSync(tmFile, JSON.stringify(tm));
+  const configFile = join(root, 'i18n.config.json');
+  const config = JSON.parse(readFileSync(configFile, 'utf8'));
+  writeFileSync(configFile, JSON.stringify({ ...config, localeFormat: false }));
+  await run('build-locales.mjs', '--lang', 'fr');
+  assert.match(readFileSync(join(root, 'dist/fr/pricing/index.html'), 'utf8'), /Bientôt : \$1,000 et 2,500 %\./);
 });

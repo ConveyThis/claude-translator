@@ -107,6 +107,20 @@ test('kept names are not sent, and a unit made only of them is returned unchange
   assert.equal(results.a, '<0>Acme</0> <1/>');
 });
 
+test('pieces with a stored translation are used and not sent', async () => {
+  const known = new Map([['With', 'Avec'], ['more.', 'plus.']]);
+  let info;
+  const { requests, results } = await run([['a', unit('With <0>Acme</0> more.')]], echo, {}, {
+    known,
+    onResult: (hash, out, meta) => {
+      info = { out, ...meta };
+    },
+  });
+  assert.deepEqual(requests[0].body.segments, ['Acme']);
+  assert.deepEqual(info, { out: 'Avec <0>fr:Acme</0> plus.', stored: 2 });
+  assert.deepEqual(results, {});
+});
+
 test('segment types tell the project what kind of string it got', async () => {
   const { requests } = await run(
     [
