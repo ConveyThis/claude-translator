@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The `conveythis` provider asks again under a page's file address when the page address
+  does not answer for a string (a page at its word limit translates nothing new and says
+  nothing), reports the reason and the addresses tried for every string still missing, and
+  takes a per-language `referrerBase` and `apiKeyEnv`.
+
 - **A `conveythis` provider.** Translates through the ConveyThis website translation API, so
   a project's stored translations and glossary are reused. Blocks are sent as separate text
   nodes and rebuilt locally. `--dry` shows segments, words and requests without sending
@@ -41,6 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `dir="rtl"` is now added to right-to-left pages whose template prints no `dir`.
 - Gate 8 read "Nov 27, 2026" as the single number 272026, and flagged ordinary style
   ("10,000" as "1万", "billion" as "Milliarden", "one" as "1").
+- Gate 8 split a version at the end of a sentence ("7.2.") into a date when a month was
+  nearby, and read "B2B" as two billion.
 - A stray or broken tag in the source was captured as part of the text next to it.
 - `localeFormat: false` was read as "everything on", and `currency: "off"` still regrouped
   the digits of a price.

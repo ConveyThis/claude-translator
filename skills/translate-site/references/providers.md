@@ -102,6 +102,23 @@ translation stopped, a provider failure). Those are asked for again, then report
 `i18n/tm/{lang}.failures.json`. A block with any piece missing stays in the source language.
 Ten requests in a row with nothing usable stop the run.
 
+**Full pages.** The API keeps a word count per page address (30,000 words by default) and a
+page that has reached it serves what it already holds and translates nothing new, without an
+error. Strings a page does not answer for are sent once more under the page's own address and
+then under its file address (`/index.html`, then `/index-2.html`), each of which has its own
+count. The run says how many came through that way. `failures.json` lists, for every string
+still missing, the reason and the page addresses it was sent with.
+
+**Another project for one language.** A locale row can name its own host and key:
+
+```json
+{ "hreflang": "ar", "pathCode": "ar", "nativeLabel": "العربية",
+  "referrerBase": "https://staging.example.com", "apiKeyEnv": "CONVEYTHIS_API_KEY_AR" }
+```
+
+Its pages are then announced to the API as `https://staging.example.com/...`, so the strings
+land in that project. `apiKeyEnv` is only needed when the project is on another account.
+
 **Not sent:** text without letters, URLs and e-mail addresses, `doNotTranslate` names that
 make up a whole text node, `keep` glossary terms, and any piece of a block for which
 `seed-tm.mjs` found a stored translation (it is used as it is). `translate` glossary rules are **not**
@@ -112,7 +129,8 @@ sent: put them in the project's own glossary.
 | `batchSegments` / `batchChars` | 100 / 20000 per request |
 | `concurrency` | 4 pages at a time |
 | `maxRetries` | 5, with exponential backoff, on 429, 5xx, network errors and timeouts |
-| `missingRetries` / `missingDelayMs` | 2 / 5000 |
+| `missingRetries` / `missingDelayMs` | 1 / 5000 |
+| `overflowPages` | `["index.html", "index-2.html"]`; `false` switches it off |
 | `timeoutMs` | 120000 |
 
 ---

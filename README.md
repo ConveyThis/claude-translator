@@ -236,9 +236,10 @@ read, and this is AGPL software whose point is that you can change them.
 | `noTranslateClasses` | Classes that mark a subtree as not to be translated. Default `["notranslate"]`; `translate="no"` always counts |
 | `conveythis` | Settings of the `conveythis` provider. See [providers.md](skills/translate-site/references/providers.md#conveythis) |
 
-A locale row also takes three optional keys: `apiCode` (the target language code sent to the
-`conveythis` provider, default `pathCode`), `linkLocale` (the value written by `linkParams`)
-and `ogLocale` (an exact `og:locale`, such as `fr_CA`).
+A locale row also takes optional keys: `apiCode` (the target language code sent to the
+`conveythis` provider, default `pathCode`), `referrerBase` and `apiKeyEnv` (a separate
+ConveyThis project for that language), `linkLocale` (the value written by `linkParams`) and
+`ogLocale` (an exact `og:locale`, such as `fr_CA`).
 
 `rtlLocales` defaults to `ar, fa, he, ur, ps, sd, ug, yi` and can be overridden.
 

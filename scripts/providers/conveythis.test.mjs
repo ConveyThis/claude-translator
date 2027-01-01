@@ -189,11 +189,45 @@ test('a refusal about one page skips that page and carries on', async () => {
   assert.match(failures[0].problem, /not whitelisted/);
 });
 
+test('a page at its word limit is answered through its own file address', async () => {
+  // The real behaviour: stored strings are served, new ones are dropped, the answer says success.
+  const full = (body) =>
+    body.referrer === 'https://example.com/'
+      ? ok(body.segments.filter((s) => s === 'Stored already').map((s) => [s, 'Déjà']))
+      : echo(body);
+  const { requests, results, failures, stats } = await run(
+    [['a', unit('Stored already', 'index')], ['b', unit('Brand new', 'index')]],
+    full
+  );
+  assert.deepEqual(
+    requests.map((r) => [new URL(r.body.referrer).pathname, r.body.segments]),
+    [['/', ['Stored already', 'Brand new']], ['/', ['Brand new']], ['/index.html', ['Brand new']]]
+  );
+  assert.equal(results.b, 'fr:Brand new');
+  assert.equal(stats.overflow, 1);
+  assert.deepEqual(failures, []);
+});
+
+test('a second overflow address is tried, and a string nobody answers names them all', async () => {
+  const { requests, failures } = await run([['a', unit('Never', 'pricing')]], () => ok([]), { maxEmptyInARow: 99 });
+  assert.deepEqual(
+    requests.map((r) => new URL(r.body.referrer).pathname),
+    ['/pricing', '/pricing', '/pricing/index.html', '/pricing/index-2.html']
+  );
+  assert.deepEqual(failures[0].pages, ['/pricing', '/pricing/index.html', '/pricing/index-2.html']);
+  assert.equal(failures[0].problem, 'not returned by the API');
+});
+
+test('overflow addresses can be switched off', async () => {
+  const { requests } = await run([['a', unit('Never')]], () => ok([]), { overflowPages: false, missingRetries: 0 });
+  assert.equal(requests.length, 1);
+});
+
 test('a partial answer is asked again, and a block is never shipped half translated', async () => {
   const { requests, results, failures } = await run(
     [['a', unit('One <0>two</0>')], ['b', unit('Three')]],
     (body) => ok(body.segments.filter((s) => s !== 'two').map((s) => [s, `fr:${s}`])),
-    { missingRetries: 2 }
+    { missingRetries: 2, overflowPages: [] }
   );
   assert.equal(results.b, 'fr:Three');
   assert.equal(results.a, undefined);
