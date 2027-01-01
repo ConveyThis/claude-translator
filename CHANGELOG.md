@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Gate 4 no longer asks a translated page to name itself in hreflang when the English page's
+  alternates all point at the English page (a page kept out of the language cluster).
+
 ### Added
 
 - The `conveythis` provider asks again under a page's file address when the page address

@@ -220,15 +220,19 @@ for (const lang of LANGS) {
     // Templates often print no alternates at all on noindex pages. That is consistent, not
     // a defect: a page kept out of the index has no language cluster to declare.
     const noindex = tagsNamed(en, 'meta').some((a) => a.name === 'robots' && /noindex/i.test(a.content ?? ''));
-    if (!noindex || tagsNamed(en, 'link').some((a) => a.hreflang)) {
+    const alternates = tagsNamed(en, 'link').filter((a) => a.hreflang);
+    if (!noindex || alternates.length) {
       const xdef = hrefOf((a) => a.hreflang === 'x-default');
       if (xdef !== enUrl) problems.push(`x-default=${xdef}`);
 
       const enHref = hrefOf((a) => a.hreflang === 'en');
       if (enHref !== enUrl) problems.push(`hreflang-en=${enHref}`);
 
+      // A page whose alternates all point back at itself keeps the other languages out of
+      // its cluster on purpose (a legal text that stays in the source language, say).
+      const onlyItself = alternates.length && alternates.every((a) => a.href === enUrl);
       const selfHref = hrefOf((a) => a.hreflang === row.hreflang);
-      if (selfHref !== url) problems.push(`hreflang-self=${selfHref}`);
+      if (!onlyItself && selfHref !== url) problems.push(`hreflang-self=${selfHref}`);
     }
 
     for (const body of jsonLdBlocks(loc)) {
