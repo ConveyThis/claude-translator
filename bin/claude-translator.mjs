@@ -184,6 +184,7 @@ const GITIGNORE_BLOCK = [
   'i18n/manifest.json',
   'i18n/segments/',
   'i18n/seo-audit.json',
+  'i18n/number-review.json',
   'i18n/tm/*.failures.json',
   'i18n/tm/*.review.json',
   'i18n/tm/*.seed.json',
