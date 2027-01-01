@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { splitUnit, joinUnit, numeralDrift, flatSegments } from './units.mjs';
+import { splitUnit, joinUnit, numeralDrift, numeralMultiset, flatSegments } from './units.mjs';
 import { makeLookup, seedUnit, checkMap } from './tm-lookup.mjs';
 
 test('splitting a unit and joining it again gives it back', () => {
@@ -117,6 +117,17 @@ test('ordinary translation style is not a changed number', () => {
   assert.ok(numeralDrift('growth of 8.2%', '8。2% の成長'), 'a broken decimal point is a defect');
   assert.ok(numeralDrift('$2.94 billion', '2,94 Billionen Dollar'));
   assert.ok(numeralDrift('$49 a month, $10 to start', '$49 par mois, $49 pour commencer'));
+});
+
+test('a version at the end of a sentence is not a date, and "B2B" is not two billion', () => {
+  const source = 'WordPress 7.2 is planned for December 2026. Multilingual arrives in 7.2.';
+  assert.equal(numeralDrift(source, 'WordPress 7.2 is planned for December 2026. Multilingual arrives in 7.2.'), null);
+  assert.equal(numeralDrift(source, 'WordPress 7.2 запланирован на декабрь 2026 года. Он выйдет в 7.2.'), null);
+  assert.equal(numeralDrift('Updated November 30', 'Aktualisiert am 30.11.'), null);
+  assert.equal(numeralDrift('B2B', 'Б2Б'), null);
+  assert.equal(numeralDrift('B2B and B2C sales', 'Ventas B2B y B2C'), null);
+  assert.deepEqual(numeralMultiset('B2B, H2O, 2B users'), ['2', '2', '2000000000']);
+  assert.ok(numeralDrift('2B users', '2 utilisateurs'));
 });
 
 test('a stored translation may be nothing but a non-breaking space', () => {
