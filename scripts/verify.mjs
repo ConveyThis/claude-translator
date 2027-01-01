@@ -36,7 +36,10 @@ import { parse } from 'parse5';
 import {
   BUILD_DIR as DIST, SEG_DIR, BASE_URL as BASE, LOCALES as LANG_ROWS,
   BY_PATH, RTL, getPages, I18N_DIR, TM_DIR, SOURCE_FILE, ROOT_DIR, DNT, GLOSSARY,
+  NO_TRANSLATE_CLASSES,
 } from './config.mjs';
+import { tagsNamed, jsonLdBlocks, isNoTranslate } from './html.mjs';
+import { flatSegments, numeralDrift } from './units.mjs';
 import { creditBlock, markerBytes, GENERATOR_NAME, PRIOR_GENERATOR_NAMES } from './credit.mjs';
 import { checkCompliance } from './glossary.mjs';
 
@@ -79,18 +82,6 @@ const LANGS = requested === 'all' ? LANG_ROWS.map((r) => r.pathCode) : requested
 const SAMPLE = args.sample ? Number(args.sample) : 25;
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
-
-/**
- * Reads an attribute off the first tag satisfying `test`, without assuming attribute
- * order — the build emits `<link href="…" rel="canonical">`, href first.
- */
-function attrOf(html, tagRe, test, attrName) {
-  for (const m of html.matchAll(tagRe)) {
-    const attrs = Object.fromEntries([...m[0].matchAll(/([\w:-]+)="([^"]*)"/g)].map((x) => [x[1], x[2]]));
-    if (test(attrs)) return attrs[attrName];
-  }
-  return undefined;
-}
 
 /**
  * Flat sequence of element tag names, depth-first — the page's structural fingerprint.
@@ -150,7 +141,7 @@ for (const f of readdirSync(SEG_DIR).filter((x) => x.endsWith('.json'))) {
 
 const pages = SITEMAP_SLUGS.map((slug) => {
   const entry = segByPage.get(slug === '' ? 'index' : slug);
-  return entry && { slug, file: join(ROOT, entry.file), segmentCount: entry.segments.length };
+  return entry && { slug, file: join(ROOT, entry.file), segmentCount: flatSegments(entry.segments).length };
 })
   .filter(Boolean)
   .filter((p) => existsSync(p.file));
@@ -213,25 +204,31 @@ for (const lang of LANGS) {
     const enUrl = p.slug ? `${BASE}/${p.slug}` : `${BASE}/`;
     const problems = [];
 
-    if (!new RegExp(`<html[^>]*\\slang="${row.hreflang}"`).test(loc)) problems.push('html-lang');
-    if (RTL.has(lang) && !/<html[^>]*\sdir="rtl"/.test(loc)) problems.push('dir-rtl');
+    const root = tagsNamed(loc, 'html')[0] ?? {};
+    if (root.lang !== row.hreflang) problems.push('html-lang');
+    if (RTL.has(lang) && root.dir !== 'rtl') problems.push('dir-rtl');
 
-    const LINK = /<link[^>]*>/g;
-    const canonical = attrOf(loc, LINK, (a) => a.rel === 'canonical', 'href');
+    const links = tagsNamed(loc, 'link');
+    const hrefOf = (test) => links.find(test)?.href;
+    const canonical = hrefOf((a) => a.rel === 'canonical');
     if (canonical !== url) problems.push(`canonical=${canonical}`);
     if (canonical?.endsWith('/') && canonical !== `${BASE}/`) problems.push('canonical-trailing-slash');
 
-    const xdef = attrOf(loc, LINK, (a) => a.hreflang === 'x-default', 'href');
-    if (xdef !== enUrl) problems.push(`x-default=${xdef}`);
+    // Templates often print no alternates at all on noindex pages. That is consistent, not
+    // a defect: a page kept out of the index has no language cluster to declare.
+    const noindex = tagsNamed(en, 'meta').some((a) => a.name === 'robots' && /noindex/i.test(a.content ?? ''));
+    if (!noindex || tagsNamed(en, 'link').some((a) => a.hreflang)) {
+      const xdef = hrefOf((a) => a.hreflang === 'x-default');
+      if (xdef !== enUrl) problems.push(`x-default=${xdef}`);
 
-    const enHref = attrOf(loc, LINK, (a) => a.hreflang === 'en', 'href');
-    if (enHref !== enUrl) problems.push(`hreflang-en=${enHref}`);
+      const enHref = hrefOf((a) => a.hreflang === 'en');
+      if (enHref !== enUrl) problems.push(`hreflang-en=${enHref}`);
 
-    const selfHref = attrOf(loc, LINK, (a) => a.hreflang === row.hreflang, 'href');
-    if (selfHref !== url) problems.push(`hreflang-self=${selfHref}`);
+      const selfHref = hrefOf((a) => a.hreflang === row.hreflang);
+      if (selfHref !== url) problems.push(`hreflang-self=${selfHref}`);
+    }
 
-    for (const m of loc.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)) {
-      const body = m[1];
+    for (const body of jsonLdBlocks(loc)) {
       if (/"inLanguage"\s*:\s*"en"/.test(body)) problems.push('jsonld-inLanguage-en');
       if (new RegExp(`"@id"\\s*:\\s*"${BASE}/#webpage"`).test(body)) problems.push('jsonld-id-collision');
     }
@@ -267,7 +264,7 @@ for (const lang of LANGS) {
   for (const p of pages) {
     const entry = segByPage.get(p.slug === '' ? 'index' : p.slug);
     if (!entry) continue;
-    for (const s of entry.segments) if (tm[s.hash] !== undefined) covered++;
+    for (const s of flatSegments(entry.segments)) if (tm[s.hash] !== undefined) covered++;
   }
   const pct = (covered * 100) / totalSegments;
   console.log(`      ${lang}: ${pct.toFixed(2)}% of ${totalSegments.toLocaleString()} segments`);
@@ -298,7 +295,7 @@ function visibleText(html) {
       const t = n.value.replace(/\s+/g, ' ').trim();
       if (t) out.push(t);
     }
-    const next = skip || TEXT_SKIP.has(n.tagName);
+    const next = skip || TEXT_SKIP.has(n.tagName) || isNoTranslate(n, NO_TRANSLATE_CLASSES);
     for (const c of n.childNodes ?? []) walk(c, next);
   };
   walk(parse(html), false);
@@ -343,7 +340,9 @@ function extractedBlob(slug) {
   const entry = segByPage.get(slug === '' ? 'index' : slug);
   if (!entry) return '';
   const src = SOURCE ?? {};
-  return entry.segments.map((s) => (src[s.hash]?.text ?? '').replace(/<\/?\d+\/?>/g, ' ')).join('  ');
+  return flatSegments(entry.segments)
+    .map((s) => (src[s.hash]?.text ?? '').replace(/<\/?\d+\/?>/g, ' '))
+    .join('  ');
 }
 
 const SOURCE = existsSync(SOURCE_FILE)
@@ -435,18 +434,6 @@ if (GLOSSARY.length === 0) {
 // separators are stripped first, because locale formatting is applied at build time and
 // is a correct difference, not a defect.
 
-const NUM_RE = /\d[\d.,\u00a0\u202f ]*\d|\d/g;
-
-/** Numbers reduced to a comparable form: separators stripped, trailing zeros normalised. */
-function numeralMultiset(text) {
-  const found = String(text).match(NUM_RE) ?? [];
-  return found
-    .map((n) => n.replace(/[.,\u00a0\u202f ]/g, ''))
-    .filter((n) => n.length > 0)
-    .map((n) => n.replace(/^0+(?=\d)/, ''))
-    .sort();
-}
-
 console.log('\n[8] numeric integrity');
 for (const lang of LANGS) {
   const tmFile = join(TM_DIR, `${lang}.json`);
@@ -459,11 +446,8 @@ for (const lang of LANGS) {
   for (const [hash, unit] of Object.entries(SOURCE)) {
     const translated = tm[hash];
     if (typeof translated !== 'string') continue;
-    const a = numeralMultiset(unit.text);
-    const b = numeralMultiset(translated);
-    if (a.join('|') !== b.join('|')) {
-      drifted.push({ src: unit.text.slice(0, 70), out: translated.slice(0, 70), a, b });
-    }
+    const drift = numeralDrift(unit.text, translated);
+    if (drift) drifted.push({ src: unit.text.slice(0, 70), out: translated.slice(0, 70), a: drift[0], b: drift[1] });
   }
   console.log(`      ${lang}: ${drifted.length} unit(s) whose numbers changed`);
   for (const d of drifted.slice(0, 5)) {
