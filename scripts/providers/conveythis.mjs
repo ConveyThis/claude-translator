@@ -21,6 +21,12 @@
  * The answer can be partial and still say "success" (word limit reached, translation
  * stopped, a provider failed). A block with any piece missing is left in the source
  * language and reported, never shipped half translated.
+ *
+ * ── Full pages ───────────────────────────────────────────────────────────────
+ * The API keeps a word count per page address, and a page that has reached its limit
+ * serves what it already holds and silently translates nothing new. Strings a page does
+ * not answer for are therefore sent again under the page's own file address
+ * (".../index.html"), which has its own count. The text stays in the project either way.
  */
 
 import { decodeEntities } from '../html.mjs';
@@ -43,7 +49,9 @@ const DEFAULTS = {
   concurrency: 4,
   maxRetries: 5,
   retryBaseMs: 1000,
-  missingRetries: 2,
+  missingRetries: 1,
+  /** File names tried, in order, for strings their page address did not answer for. */
+  overflowPages: ['index.html', 'index-2.html'],
   missingDelayMs: 5000,
   timeoutMs: 120000,
   /** Give up after this many requests in a row that yield nothing at all. */
@@ -69,6 +77,11 @@ export const countWords = (s) => s.trim().split(/\s+/).length;
 const canonical = (s) => decodeEntities(s).replace(/[\s\u00a0]+/g, ' ').trim();
 
 const pageUrl = (siteUrl, slug) => encodeURI(slug === 'index' || !slug ? `${siteUrl}/` : `${siteUrl}/${slug}`);
+
+/** The page's own file address: "https://e.com/" → "https://e.com/index.html". */
+export const overflowUrl = (referrer, file) => `${referrer.replace(/\/$/, '')}/${file}`;
+
+const pathOf = (referrer) => new URL(referrer).pathname;
 
 /** What kind of string this is, for the project's segment filter. Plain text is "text". */
 function typeOf(unit) {
@@ -257,7 +270,8 @@ export async function translateUnits({
   const planned = plan(units, { siteUrl, keep, known });
   const translations = new Map(); // segment -> translation
   const problems = new Map(); // segment -> why it has none
-  const stats = { requests: 0, segments: planned.segments, words: planned.words, translatedSegments: 0 };
+  const triedUnder = new Map(); // segment -> the page addresses it was sent with
+  const stats = { requests: 0, segments: planned.segments, words: planned.words, translatedSegments: 0, overflow: 0 };
 
   const waiting = new Map(); // segment -> units that need it
   const open = new Map(); // hash -> { unit, left }
@@ -320,6 +334,9 @@ export async function translateUnits({
           let answered;
           try {
             stats.requests++;
+            for (const segment of batch) {
+              (triedUnder.get(segment) ?? triedUnder.set(segment, new Set()).get(segment)).add(pathOf(referrer));
+            }
             answered = await callApi(body, { url, key, settings: s, log, fetchImpl });
           } catch (err) {
             if (err.fatal) {
@@ -363,20 +380,40 @@ export async function translateUnits({
     return missing;
   }
 
+  const count = (pages) => [...pages.values()].reduce((n, l) => n + l.length, 0);
+  const again = async (pages) => {
+    total += [...pages.values()].reduce((n, l) => n + chunk(l, s.batchSegments, s.batchChars).length, 0);
+    return pass(pages, false);
+  };
+
   let missing = await pass(planned.pages, true);
-  for (let again = 1; again <= s.missingRetries && missing.size && !stop; again++) {
-    const left = [...missing.values()].reduce((n, l) => n + l.length, 0);
-    log?.(`  ${left} segment(s) not answered, asking again (${again}/${s.missingRetries})`);
+  for (let retry = 1; retry <= s.missingRetries && missing.size && !stop; retry++) {
+    log?.(`  ${count(missing)} segment(s) not answered, asking again (${retry}/${s.missingRetries})`);
     await sleep(s.missingDelayMs);
-    total += [...missing.values()].reduce((n, l) => n + chunk(l, s.batchSegments, s.batchChars).length, 0);
-    missing = await pass(missing, false);
+    missing = await again(missing);
+  }
+
+  // `missing` stays keyed by the real page; only the address sent with the request moves.
+  for (const file of s.overflowPages || []) {
+    if (!missing.size || stop) break;
+    const before = count(missing);
+    const origin = new Map([...missing.keys()].map((referrer) => [overflowUrl(referrer, file), referrer]));
+    log?.(`  ${before} segment(s) not answered by their page, asking under ${file}`);
+    const left = await again(new Map([...origin].map(([moved, referrer]) => [moved, missing.get(referrer)])));
+    missing = new Map([...left].map(([moved, segments]) => [origin.get(moved), segments]));
+    stats.overflow += before - count(missing);
   }
 
   if (stop) throw stop;
 
   for (const [hash, { unit }] of open) {
     const node = textNodes(unit.text).find((n) => resolve(n) === undefined);
-    onFail?.({ hash, problem: problems.get(node) ?? 'not returned by the API', source: unit.text.slice(0, 120) });
+    onFail?.({
+      hash,
+      problem: problems.get(node) ?? 'not returned by the API',
+      source: unit.text.slice(0, 120),
+      pages: [...(triedUnder.get(node) ?? [])],
+    });
   }
   return stats;
 }

@@ -104,6 +104,15 @@ function loadKey() {
 }
 const KEY = loadKey();
 
+/** A locale may belong to another project: "apiKeyEnv" on its row names that key's variable. */
+function keyFor(row) {
+  if (!row?.apiKeyEnv || DRY) return KEY;
+  const value = process.env[row.apiKeyEnv];
+  if (value) return value;
+  console.error(`Locale "${row.pathCode}" reads its key from ${row.apiKeyEnv}, which is not set.`);
+  process.exit(1);
+}
+
 // ── Language names for the prompt ────────────────────────────────────────────
 
 const LANG_NAMES = Object.fromEntries(LOCALES.map((l) => [l.pathCode, l.nativeLabel ?? l.pathCode]));
@@ -328,9 +337,11 @@ async function translateSegments(langCode, pending, tm, tmFile, seed, saveSeed) 
 
   // Pieces of a block that you already have a translation for are used, not bought again.
   const known = new Map(Object.entries(seed.nodes));
+  // A language may be served by a separate project, known to the API by another host.
+  const siteUrl = (row?.referrerBase ?? BASE_URL).replace(/\/$/, '');
 
   if (DRY) {
-    const planned = PROVIDER.plan?.(pending, { siteUrl: BASE_URL, keep, known });
+    const planned = PROVIDER.plan?.(pending, { siteUrl, keep, known });
     if (planned) {
       console.log(
         `  would send ${planned.segments.toLocaleString()} segments, ${planned.words.toLocaleString()} words, ` +
@@ -364,9 +375,9 @@ async function translateSegments(langCode, pending, tm, tmFile, seed, saveSeed) 
       units: pending,
       row,
       sourceLocale: SOURCE_LOCALE,
-      key: KEY,
+      key: keyFor(row),
       baseUrl: API_BASE_URL,
-      siteUrl: BASE_URL,
+      siteUrl,
       settings,
       keep,
       known,
@@ -397,6 +408,11 @@ async function translateSegments(langCode, pending, tm, tmFile, seed, saveSeed) 
       `(${stats.requests} requests, ${stats.segments.toLocaleString()} segments, ` +
       `${stats.words.toLocaleString()} words sent)`
   );
+  if (stats.overflow) {
+    console.log(
+      `  ${stats.overflow.toLocaleString()} segment(s) came through an overflow page: their own page is at its word limit`
+    );
+  }
   if (failures.length) {
     writeFileSync(join(TM_DIR, `${langCode}${TAG}.failures.json`), JSON.stringify(failures, null, 2));
     console.log(`  wrote ${failures.length} failures → i18n/tm/${langCode}${TAG}.failures.json`);

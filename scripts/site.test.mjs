@@ -263,6 +263,22 @@ test('extract, seed, translate, build and verify a minified site', async (t) => 
     [['pricing', 'Choose a plan', true], ['pricing', 'Total: <0>$1,000</0> a year.', true]]
   );
 
+  // A page may name only itself in hreflang (no language cluster); naming others and not
+  // the page's own language is still a defect.
+  const english = join(root, 'dist/pricing/index.html');
+  const localized = join(root, 'dist/fr/pricing/index.html');
+  const self = /<link rel=alternate hreflang=fr [^>]*>/;
+  const [englishBefore, localizedBefore] = [readFileSync(english, 'utf8'), readFileSync(localized, 'utf8')];
+  writeFileSync(english, englishBefore.replace(self, ''));
+  writeFileSync(localized, localizedBefore.replace(self, ''));
+  assert.match(await run('verify.mjs', '--lang', 'fr'), /ALL GATES PASSED/);
+  const third = '<link rel=alternate hreflang=de href=https://example.com/de/pricing>';
+  writeFileSync(english, englishBefore.replace(self, third));
+  writeFileSync(localized, localizedBefore.replace(self, third));
+  await assert.rejects(run('verify.mjs', '--lang', 'fr'), (err) => /hreflang-self/.test(err.stdout));
+  writeFileSync(english, englishBefore);
+  writeFileSync(localized, localizedBefore);
+
   tm[hashOf('Soon.')] = 'Dans 3 jours.';
   writeFileSync(tmFile, JSON.stringify(tm));
   await assert.rejects(run('verify.mjs', '--lang', 'fr'), (err) => /numeric-drift/.test(err.stdout));

@@ -176,7 +176,10 @@ export function numeralMultiset(text) {
     .replace(/(\d)\s?[:h]00(?!\d)/g, '$1') // "9:00" and "9h00" are "9"
     .replace(ONE_OF, '1 ')
     .replace(CJK_NUMBER, cjkValue);
-  return [...clean.matchAll(NUMBER_RE)].map((m) => amount(m[1], m[2])).sort();
+  // Digits glued to a letter are part of a name ("B2B", "H2O"): what follows them is not a
+  // multiplier, so "2B" there is not two billion.
+  const named = (m) => /\p{L}/u.test(clean[m.index - 1] ?? '');
+  return [...clean.matchAll(NUMBER_RE)].map((m) => amount(m[1], named(m) ? undefined : m[2])).sort();
 }
 
 const removeOne = (list, value) => {
@@ -202,8 +205,11 @@ export function numeralDrift(source, translated) {
     to = to.replace(/\b(24|7)\s?\/\s?(24|7|365)\b/g, ' ').replace(/(?<!\d)(24|365|7)(?!\d)/g, ' ');
   }
   const months = [...from.matchAll(MONTHS)].map((m) => String(MONTH_ORDER.indexOf(m[1]) + 1));
-  // "November 30" may come back as "30.11.", which is two numbers and not a decimal.
-  if (months.length) to = to.replace(/(?<![\d.,])(\d{1,2})\.(\d{1,2})\.(?!\d)/g, '$1 $2 ');
+  // "November 30" may come back as "30.11.", which is two numbers and not a decimal. Only
+  // when the second one is a month the source names: "arrives in 7.2." is a version.
+  to = to.replace(/(?<![\d.,])(\d{1,2})\.(\d{1,2})\.(?!\d)/g, (m, day, month) =>
+    months.includes(String(Number(month))) ? `${day} ${month} ` : m
+  );
 
   const a = numeralMultiset(from);
   const b = numeralMultiset(to);
