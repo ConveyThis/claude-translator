@@ -159,3 +159,111 @@ test('Arabic number words and multipliers are read; a changed figure is still fo
   assert.notEqual(numeralDrift('4,500+ customers', '4،500+ عميلًا'), null, 'the Arabic comma is not a thousands separator');
   assert.notEqual(numeralDrift('5 websites', 'موقعان'), null);
 });
+
+const same = (pairs) => pairs.forEach(([a, b]) => assert.equal(numeralDrift(a, b), null, `${a} / ${b}`));
+const differ = (pairs) => pairs.forEach(([a, b]) => assert.notEqual(numeralDrift(a, b), null, `${a} / ${b}`));
+
+test('"billion" and "trillion" mean what they mean in each language', () => {
+  same([
+    ['$1.21 trillion in 2025', "1,21 billion de dollars en 2025"],
+    ['$1.21 trillion in 2025', '1,21 B$ en 2025'],
+    ['$1.0T', '1 Billion US-Dollar'],
+    ['$1.14T', '1,14 billones de dólares'],
+    ['surpass $1 trillion', 'supere el billón de dólares'],
+    ['the $2 billion mark', 'die 2-Milliarden-Dollar-Marke'],
+    ['valued at 38$ billion', 'évalué à 38 Md$'],
+    ['over 1 billion users', 'más de mil millones de usuarios'],
+    ['$1.92 trillion by 2024', '$1.92 تريليون بحلول عام 2024'],
+  ]);
+  differ([
+    ['$2 billion', '2 billions de dollars'],
+    ['$1 billion', '1 billion de dollars'],
+    ['$1.21 trillion', '1,21 milliard de dollars'],
+    ['$1.21 trillion', '1,21 Trillionen Dollar'],
+    ['$1.21 trillion', '$1.21 مليار'],
+  ]);
+});
+
+test('a multiplier without a number is one of it, and a year does not take the next one', () => {
+  same([
+    ['the top 1 million sites', 'le million de sites les plus visités'],
+    ['1M words, 14 languages', 'مليون كلمة، 14 لغة'],
+    ['The 2026 World Cup brings millions of visitors', 'تجمع كأس العالم 2026 ملايين الزوار'],
+    ['12 plans and 10 T-shirts', '12 Pläne und 10 T-Shirts'],
+  ]);
+  differ([
+    ['5M words', 'مليون كلمة'],
+    ['the top 1 million sites', 'des millions de sites'],
+    ['The 2026 World Cup brings millions of visitors', 'تجمع كأس العالم 2027 ملايين الزوار'],
+  ]);
+});
+
+test('Arabic digits, duals, tens and decades are read', () => {
+  same([
+    ['1. Create your account', '١. أنشئ حسابك'],
+    ['Ready in 2 minutes', 'جاهز في دقيقتين'],
+    ['2 languages', 'لغتان'],
+    ['1-2 languages', 'لغة أو لغتين'],
+    ['the 20 currencies', 'العملات العشرين'],
+    ['the 43rd Parliament', 'البرلمان الثالث والأربعين'],
+    ['In the 1960s and 70s', 'في الستينيات والسبعينيات'],
+    ['Any ISO 3166-1 alpha-2 code', 'أي رمز ISO 3166-1 ألفا-2'],
+    ['i18n readiness', 'جاهزية التدويل'],
+    ['2 languages, twice the 10,000 words', 'لغتان، ضعف 10,000 كلمة'],
+  ]);
+  differ([
+    ['3 languages', 'لغتان'],
+    ['two sites, 2 languages', 'موقعان ولغات'],
+    ['2 months free', 'المنتجات التي يجب ألا تتغير'],
+    ['the 20 currencies', 'العملات الثلاثين'],
+    ['formal B2B sites in two languages', 'مواقع BB الرسمية بلغتين'],
+    ['2) Reach two markets', ') الوصول إلى سوقين'],
+    ['Checked September 2026', 'تم التحقق في 7 سبتمبر 2026'],
+    ['date 31/3/26', 'التاريخ 26/3/31'],
+  ]);
+});
+
+test('Japanese parts, counters and number words are read', () => {
+  same([
+    ['$1.21 trillion', '1 兆 2,100 億ドル'],
+    ['$112k', '11万2千ドル'],
+    ['$0.10 per word', '1語あたり$0.10'],
+    ['half a billion people', '5億人'],
+    ['three-quarters of customers', '顧客の4分の3'],
+    ['more than two plural forms', '複数形が3つ以上'],
+    ['over three decades ago', '30年以上も前'],
+    ['1-Click Import', 'ワンクリックでインポート'],
+    ['Pay at any 7-Eleven', 'セブン‐イレブンで支払えます'],
+    ['FRI 27 NOV', '11月27日（金）'],
+    ['3 steps', '三つの手順'],
+  ]);
+  differ([
+    ['three ways', '1つの方法'],
+    ['1 language', '一般的な言語'],
+    ['5 billion people', '5億人'],
+    ['46.9 million with native competence', '46.9 ネイティブの能力を持つ100万人'],
+    ['more than two plural forms', '複数形が5つ以上'],
+  ]);
+});
+
+test('labels, lists and short dates are style; a lost number beside a word for it is not', () => {
+  same([
+    ['by end of Q2', "d'ici la fin du deuxième trimestre"],
+    ['your 8th order', 'su octavo orden'],
+    ['Joomla 4-6', 'Joomla 4, 5 et 6'],
+    ['date 31/3/26', 'Datum 31.03.26'],
+    ['in 2025, 635.7 million people', 'im Jahr 2025 635,7 Millionen Menschen'],
+    ['every $1 invested', 'каждый вложенный доллар'],
+    ['Nearly 1 in 5 websites', 'Почти каждый пятый сайт'],
+    ['24/7 support', 'support 24h/24'],
+    ['Round-the-clock help', 'Aide 24 heures sur 24'],
+    ['There is 4x likelihood', 'viermal so hoch'],
+    ['These Four 4 Ways', 'ces quatre méthodes'],
+  ]);
+  differ([
+    ['two sites and 2 languages', 'deux sites et des langues'],
+    ['Round-the-clock help', 'Aide 25 heures sur 24'],
+    ['number 12,34,567.89', 'número 12.34.567,89'],
+    ['by end of Q2', "d'ici la fin du trimestre"],
+  ]);
+});

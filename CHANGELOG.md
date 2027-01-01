@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   separates ("$1,100<1/>220" read as 1,100,220).
 - The number check reads Arabic thousands and millions and Arabic number words, so
   "20 ألف" is 20,000 and "2 months" written as one dual word is not a lost number.
+- The number check raises far fewer false alarms: "billion" and "trillion" have their own
+  value in German, French and Spanish; "$1.2T", "38$ billion" and "2-Milliarden-Dollar" are
+  read; "مليون كلمة" and "du million de sites" are one million; Arabic digits, duals, tens and
+  decades, Japanese numbers with spaces ("1 兆 2,100 億"), counters and number words, "Q2" as
+  an ordinal, short dates, "half a billion", "two-thirds" and names such as "i18n" are
+  understood.
+- The number check finds more real errors: a number word of the translation answers for a
+  missing number only once and only where the English counts something, so "B2B" that became
+  "BB", and "3つ" that became "1つ", are reported.
 
 ### Fixed
 
