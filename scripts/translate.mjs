@@ -30,11 +30,13 @@ import {
   SOURCE_FILE as SRC_FILE, TM_DIR, LOCALES, RTL, DNT, GLOSSARY, MODEL as CFG_MODEL,
   ROOT_DIR as ROOT, SITE_NAME, SITE_DESCRIPTION, SOURCE_LANGUAGE,
   PROVIDER as CFG_PROVIDER, API_BASE_URL, API_KEY_ENV, JSON_MODE, PRICING,
+  BASE_URL, SOURCE_LOCALE, CONVEYTHIS,
 } from './config.mjs';
 import { termsForBatch, glossaryPrompt, glossaryFingerprint, containsTerm } from './glossary.mjs';
 import { roleOf, rolePrompt } from './roles.mjs';
 import { hint, link } from './credit.mjs';
 import { loadProvider, extractJson } from './providers/index.mjs';
+import { validate, isUntranslatable } from './units.mjs';
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
 
@@ -91,7 +93,8 @@ function loadKey() {
     }
   }
 
-  if (PROVIDER.keyOptional) return null;
+  // A dry run sends nothing, so it needs no key.
+  if (PROVIDER.keyOptional || DRY) return null;
   console.error(
     `No API key for ${PROVIDER.label ?? PROVIDER.id}. Set ${names.join(' or ')} in the ` +
       `environment or .env, or set "apiKeyEnv" in i18n.config.json.`
@@ -164,21 +167,6 @@ const RESPONSE_SCHEMA = {
     required: ['id', 'text'],
   },
 };
-
-// ── Placeholder validation ───────────────────────────────────────────────────
-
-const PLACEHOLDER_RE = /<\/?\d+\/?>/g;
-
-/** Sorted multiset of placeholders, so order changes are allowed but content is not. */
-function placeholderSet(s) {
-  return (s.match(PLACEHOLDER_RE) ?? []).slice().sort().join('');
-}
-
-function validate(source, translated) {
-  if (typeof translated !== 'string' || translated.trim().length === 0) return 'empty';
-  if (placeholderSet(source) !== placeholderSet(translated)) return 'placeholder-mismatch';
-  return null;
-}
 
 // ── API ──────────────────────────────────────────────────────────────────────
 
@@ -321,6 +309,93 @@ async function callModel(langCode, items, attempt = 1, jsonMode = JSON_MODE, dro
   }
 }
 
+// ── Segment-based services ───────────────────────────────────────────────────
+
+const KEEP = new Set(DNT_NAMES);
+const keep = (s) => isUntranslatable(s) || KEEP.has(s);
+
+/**
+ * For a provider that translates plain segments rather than prompting a model. It owns
+ * batching and retries; this function owns the memory file, so both kinds of provider
+ * are incremental in exactly the same way.
+ */
+async function translateSegments(langCode, pending, tm, tmFile) {
+  const row = LOCALES.find((l) => l.pathCode === langCode);
+  const settings = { ...CONVEYTHIS };
+  if (args.batch) settings.batchSegments = BATCH_UNITS;
+  if (args.concurrency) settings.concurrency = CONCURRENCY;
+
+  if (DRY) {
+    const planned = PROVIDER.plan?.(pending, { siteUrl: BASE_URL, keep });
+    if (planned) {
+      console.log(
+        `  would send ${planned.segments.toLocaleString()} segments, ${planned.words.toLocaleString()} words, ` +
+          `${PROVIDER.requestCount(planned, settings).toLocaleString()} requests across ` +
+          `${planned.pages.size.toLocaleString()} page(s). Nothing was sent.`
+      );
+    }
+    return;
+  }
+
+  if (GLOSSARY.some((t) => t.rule === 'translate')) {
+    console.log(
+      `  note: ${PROVIDER.label} does not receive this glossary's "translate" rules. Add them to the ` +
+        'project\'s own glossary; verify.mjs gate 7 still checks the result.'
+    );
+  }
+
+  mkdirSync(TM_DIR, { recursive: true });
+  const failures = [];
+  let translated = 0;
+  let sinceFlush = 0;
+  const flush = () => {
+    writeFileSync(tmFile, JSON.stringify(tm, null, 2));
+    sinceFlush = 0;
+  };
+
+  let stats;
+  try {
+    stats = await PROVIDER.translateUnits({
+      units: pending,
+      row,
+      sourceLocale: SOURCE_LOCALE,
+      key: KEY,
+      baseUrl: API_BASE_URL,
+      siteUrl: BASE_URL,
+      settings,
+      keep,
+      onResult(hash, out) {
+        const unit = source[hash];
+        const problem = validate(unit.text, out);
+        if (problem) failures.push({ hash, problem, source: unit.text.slice(0, 120) });
+        else {
+          tm[hash] = out;
+          translated++;
+        }
+      },
+      onFail: (failure) => failures.push(failure),
+      onBatch(done, total) {
+        if (++sinceFlush >= 10) flush();
+        process.stdout.write(`\r  ${langCode}: request ${done}/${total}, ${translated} units`);
+      },
+      log: (line) => process.stderr.write(`\n${line}`),
+    });
+  } finally {
+    flush(); // whatever arrived has been paid for
+  }
+
+  process.stdout.write('\n');
+  console.log(
+    `  ${langCode}: ${Object.keys(tm).length} in memory, ${failures.length} failed ` +
+      `(${stats.requests} requests, ${stats.segments.toLocaleString()} segments, ` +
+      `${stats.words.toLocaleString()} words sent)`
+  );
+  if (failures.length) {
+    writeFileSync(join(TM_DIR, `${langCode}${TAG}.failures.json`), JSON.stringify(failures, null, 2));
+    console.log(`  wrote ${failures.length} failures → i18n/tm/${langCode}${TAG}.failures.json`);
+  }
+}
+
 // ── Worker ───────────────────────────────────────────────────────────────────
 
 async function translateLang(langCode, units) {
@@ -401,6 +476,13 @@ async function translateLang(langCode, units) {
     // fingerprint is never written ahead of a TM flush: if a run dies mid-way, the next
     // one must still see a stale fingerprint and re-drop the affected units.
     writeFileSync(metaFile, JSON.stringify({ ...meta, glossary: fingerprint }, null, 2));
+    return;
+  }
+
+  if (PROVIDER.translateUnits) {
+    console.log(`${langCode}: ${pending.length} units to translate`);
+    await translateSegments(langCode, pending, tm, tmFile);
+    if (!DRY) writeFileSync(metaFile, JSON.stringify({ ...meta, glossary: fingerprint }, null, 2));
     return;
   }
 
@@ -542,5 +624,11 @@ for (const lang of LANGS) {
     console.error(`Unknown locale "${lang}" — not in the locales config`);
     process.exit(1);
   }
-  await translateLang(lang, units);
+  try {
+    await translateLang(lang, units);
+  } catch (err) {
+    if (err.name !== 'ConveyThisError') throw err;
+    console.error(`\n${err.message}\nStopped. What was translated before this is saved; re-run to continue.`);
+    process.exit(1);
+  }
 }
