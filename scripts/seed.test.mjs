@@ -145,3 +145,17 @@ test('numbers on two sides of a line break are two numbers', () => {
   assert.deepEqual(numeralMultiset('$1,100<1/>220'), ['1100', '220']);
   assert.notEqual(numeralDrift('$1,100<1/>You save $220', '$1,100<1/>200'), null);
 });
+
+test('Arabic number words and multipliers are read; a changed figure is still found', () => {
+  assert.equal(numeralDrift('Yearly, 2 months free', 'سنويا، شهرين مجانا'), null);
+  assert.equal(numeralDrift('Step 2: choose', 'الخطوة الثانية: اختر'), null);
+  assert.equal(numeralDrift('10,000 words, 1 language', '10000 كلمة، لغة واحدة'), null);
+  assert.equal(numeralDrift('20,000 a month', '20 ألفًا شهريًا'), null);
+  assert.equal(numeralDrift('up to 20 million words', 'حتى 20 مليون كلمة'), null);
+  assert.equal(numeralDrift('10 languages and 15,000 views', '10 لغات و15 ألف مشاهدة'), null);
+  assert.notEqual(numeralDrift('20,000,000 words', '200000 كلمة'), null);
+  assert.deepEqual(numeralMultiset('3 الفرنسية'), ['3'], 'a word that merely starts like "thousand"');
+  assert.notEqual(numeralDrift('20,000 a month', '20 شهريًا'), null);
+  assert.notEqual(numeralDrift('4,500+ customers', '4،500+ عميلًا'), null, 'the Arabic comma is not a thousands separator');
+  assert.notEqual(numeralDrift('5 websites', 'موقعان'), null);
+});

@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The number check no longer joins two numbers that a line break or picture placeholder
   separates ("$1,100<1/>220" read as 1,100,220).
+- The number check reads Arabic thousands and millions and Arabic number words, so
+  "20 ألف" is 20,000 and "2 months" written as one dual word is not a lost number.
 
 ### Fixed
 
