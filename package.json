@@ -52,6 +52,7 @@
   },
   "scripts": {
     "i18n:extract": "node scripts/extract.mjs",
+    "i18n:seed": "node scripts/seed-tm.mjs",
     "i18n:translate": "node scripts/translate.mjs",
     "i18n:review": "node scripts/review.mjs",
     "i18n:build": "node scripts/build-locales.mjs",
@@ -59,6 +60,6 @@
     "i18n:audit": "node scripts/audit-seo.mjs",
     "i18n:tqa": "node scripts/tqa.mjs",
     "check": "for f in scripts/*.mjs scripts/providers/*.mjs bin/*.mjs; do node --check \"$f\" || exit 1; done && echo 'all scripts parse'",
-    "test": "node --test scripts/providers/providers.test.mjs scripts/glossary.test.mjs scripts/format-locale.test.mjs scripts/tqa-score.test.mjs scripts/roles.test.mjs bin/cli.test.mjs"
+    "test": "node --test scripts/providers/providers.test.mjs scripts/providers/conveythis.test.mjs scripts/seed.test.mjs scripts/site.test.mjs scripts/glossary.test.mjs scripts/format-locale.test.mjs scripts/tqa-score.test.mjs scripts/roles.test.mjs bin/cli.test.mjs"
   }
 }
